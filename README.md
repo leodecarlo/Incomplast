@@ -5,7 +5,7 @@ This repository contains a Firedrake implementation of the numerical experiments
 > Samuel Amstutz and Nicolas Van Goethem,\
 > [***A second-order model of small-strain incompatible elasticity***](https://doi.org/10.1177/10812865231193427), *Mathematics and Mechanics of Solids*, 29(3), 503–530 (2024).
 
-Plus extra numerical studies on accuracy, convergence and the respect of the orthogonality of the Beltrami decomposition.
+Plus extra numerical studies on [accuracy, convergence](accuracy_convergence/ACCURACY_CONVERGENCE.md) and the respect of the [orthogonality of the Beltrami decomposition](notes/STRAIN_ORTHOGONALITY.md).
 
 The model describes small-strain continua in which the strain field may be incompatible. It takes strain as the primary geometric quantity. The motivation comes from materials with microscopic defects, such as dislocations, that can give rise to incompatibility at the macroscopic scale.
 
@@ -313,4 +313,4 @@ The original numerical examples appear in Section 11. [Amstutz and Van Goethem (
 
 We thank **Francis Aznaran** for writing and sharing the implementation that served as the starting point for Incomplast. [FAznaran on GitHub](https://github.com/FAznaran)
 
-The [previous version of Incompatible-Elasticity](https://github.com/leodecarlo/Incompatible-Elasticity/tree/7c9a98b1d9f29a4699eb81231ac957fe092a663a) is available in the repository history.
+The [previous version](https://github.com/leodecarlo/Incomplast/tree/7c9a98b1d9f29a4699eb81231ac957fe092a663a) is available in the repository history.
