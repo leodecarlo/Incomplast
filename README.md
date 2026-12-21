@@ -165,6 +165,16 @@ To run the inclusion with the original paper coefficients, use
 python hct.py --problem inclusion --mode paper --cells 16546 --kappa 0.8 --mu-inside 0.001 --mu-outside 0.3 --d-inside 1e-5 --d-outside 1000
 ```
 
+### Paper-mode timings
+
+We ran each case once on a single CPU core on Hypericum. For inclusion we used `--problem inclusion --mode paper`. The full command time runs from launch to exit.
+
+| Case | Triangles | Outer cycles | Time reported by `hct.py` | Full command time |
+| --- | ---: | ---: | ---: | ---: |
+| Traction | 4,644 | 20 | 71.77 s | 74.347 s |
+| Necking | 6,486 | 50 | 181.92 s | 184.331 s |
+| Inclusion | 16,546 | 1 | 20.02 s | 22.802 s |
+
 ## Set the parameters and mesh
 
 Edit `config.toml`, or point `--config` at a TOML file containing just the settings to change. Command-line values take priority. For example, the following selects the 948-triangle input, sets two outer cycles and uses a bulk modulus of 80.
