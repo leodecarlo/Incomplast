@@ -1,891 +1,732 @@
-from firedrake import *
-from firedrake.cython import dmcommon
+"""Section 11 examples using the stabilized mixed HCT formulation (42)."""
+
+import argparse
+import csv
+from datetime import datetime
+import math
+import os
+from pathlib import Path
+import tempfile
+from time import perf_counter
+import tomllib
+
+# These command-line options belong to argparse.
+os.environ.setdefault("FIREDRAKE_DISABLE_OPTIONS_LEFT", "1")
+
+import firedrake as fd
 from firedrake.output import VTKFile
-#from firedrake.petsc import PETSc
-#from firedrake.constant import Constant
-import ufl
-#from firedrake.__future__ import interpolate
-from firedrake import interpolate
+import numpy as np
 
-import numpy# as np
-from tabulate import tabulate
-import argparse
-## To deal with the division by zero issue using except RunTimeWarning: i.e. to catch a 
-## warning as if it were an exception
-import warnings
-warnings.filterwarnings("error", category=RuntimeWarning)
-import matplotlib.pyplot as plt
-import time
-import argparse
+from accuracy_precision import GATE as RESIDUAL_TOL, quad_check
+from material import ITERATION_LIMITS, update_material
+from meshes.refine import label_exterior, load_mesh
 
-parser = argparse.ArgumentParser(add_help = False)
-parser.add_argument("--problem", type = str, choices = ["traction", "necking", "inclusion"], default = "traction")
-parser.add_argument("--clscale", type = float, default = 0.1) ## default should be something quite coarse, so can run quickly
-parser.add_argument("--n_iterates", type = int, default = 10)
-parser.add_argument("--incomp_strain_elt", type = str, choices = ["HCT", "Regge"], default = "HCT")
-parser.add_argument("--incomp_strain_deg", type = int, default = 3)
-parser.add_argument("--theta_deg", type = int, default = 0)
-parser.add_argument("--theta_space", type = str, choices = ["DG", "CG"], default = "DG")
-parser.add_argument("--method", type = str, choices = ["Newton", "bisection"], default = "Newton")
-parser.add_argument("--nonlinear_nmax", type = int, default = 10)
-parser.add_argument("--scale_displacement", type = float, default = 10) ## factor by which to scale the displacement, just for plotting
-parser.add_argument("--print_all_args", type = str, choices = ["True", "False"], default = "True")
-## TODO option of whether or not calculate the total work?
-args, unknown = parser.parse_known_args()
-if (len(unknown) > 2): ## There will always be the 2 unrecognised arguments "-options_left" "0"
-    if not unknown[0] == "-options_left":
-        ## Unrecognised arguments correspond, in our setting, to typos/misspecified arguments, so we 
-        ## want to error.
-        ## The alternative, args = parser.parse_args(), also does this, but then doesn't recognise 
-        ## -options_left 0 which we want to pass to PETSc.
-        raise Exception("You may have passed an unrecognised argument to argparse: possibly " + str(unknown[0]))
-white  = "\033[0m"
-yellow = "\033[33m"
-green = "\033[92m"
-blue = "\033[34m"
-red = "\033[31m"
-orange = "\033[33m"
-purple = "\033[35m"
-cyan = "\033[0;36m"
-if eval(args.print_all_args):
-    to_print = ""
-    for arg in vars(args):
-        #print(arg + " " + cyan + str(getattr(args, arg)) + white)
-        to_print += arg + " " + cyan + str(getattr(args, arg)) + white + ", "
-    to_print = to_print[:len(to_print) - 2] ## remove final comma
-    print(to_print)
 
-start_time = time.time()
+HERE = Path(__file__).resolve().parent
+PAPER_DISPLAY_SCALE = {"traction": 10, "necking": 5}
+RESIDUAL_RECHECK = (RESIDUAL_TOL / 2, 2 * RESIDUAL_TOL)
+KKT_TOL = 1e-6
+FIELD_CHANGE_TOL = 1e-5
 
-#problem = "traction"
-#problem = "necking"
-problem = args.problem
 
-if problem == "traction":
-    meshname = "perforated_plate"
-    #clscale = 0.01 ## SO SMALL that the iterations did not begin overnight (27/7/25)
-    #clscale = 0.015 ## Killed (8/8/25)
-    #clscale = 0.02 ## time: 2h48, or 6h55min, or 7h25min
-    #clscale = 0.03 ## time: 
-    clscale = 0.04 ## time: 2h8min ## -clscale 0.04 gives 4,644 cells, which is close to the traction example's 4,704
-    #clscale = 0.05 ## time: I think this is the largest for which the asymmetry of the mesh does not make the solution asymmetric. But may have been solved by fixing the theta loop.
-    #clscale = 0.1 ## time: 12min39, or 19min33
-    #clscale = 0.2 ## time: 3min55, or 8min04
-    #clscale = 0.3 ## time: 3min41
-    #clscale = 0.4 ## time: 1min53
+def tensor(parts):
+    xx, yy, xy = parts[:3]
+    return fd.as_tensor(((xx, xy), (xy, yy)))
 
-    sigma_Y = 1 ## the yield (according to Amstutz code)
-    n_iterates = 20 ## 20 in the paper
-    scale_displacement = 10 ## 10 in the paper
-elif problem == "necking":
-    meshname = "necking_plate"
-    #clscale = 0.01 ## time: 
-    #clscale = 0.0132 ## time: 3h35 ## -clscale 0.0132 gives 6,744 cells, which is close to the traction necking _refined_ example's 6,750 
-    #clscale = 0.018 ## time: 1h58 ## -clscale 0.018 gives 3,802 cells, which is close to the traction necking _coarser_ example's 3,806
-    #clscale = 0.02
-    #clscale = 0.05
-    clscale = 0.1 ## time: 2min08
 
-    sigma_Y = numpy.sqrt(0.9)
-    n_iterates = 10 ## 50 in the paper
-    scale_displacement = 5 ## 5 in the paper
-else: ## inclusion, corresponding to Amstutz's inhomogeneity.edp
-    meshname = "inclusion_plate"
-    #clscale = 0.018 ## time: 57min20 ## -cscale 0.018 gives 15,377 cells, which is close to the inclusion example's 15,046, IF fine_length is taken as 1.0 in inclusion_plate.geo
-    #clscale = 0.04
-    #clscale = 0.0454 ## -cscale 0.0454 gives 15,163 cells, which is close to the inclusion example's 15,046, IF fine_length is taken as 0.1 in inclusion_plate.geo
-    clscale = 0.1 ## time: 2min31, or 20min24 on laptop
-    
-    sigma_Y = 1 ## ?
-    n_iterates = 10 ## ?
-    scale_displacement = 0.1 ## in the paper, 0.1/[Linfty norm of u[0]]
+def strain(u):
+    return fd.sym(fd.grad(u))
 
-## Leave all of the above (despite the use of argparse), since it's useful to know the runtimes, and what values were used in the paper
-clscale = args.clscale
-n_iterates = args.n_iterates
-scale_displacement = args.scale_displacement
 
-#N_base = 10
-#msh = UnitSquareMesh(N_base, N_base) 
+def inc(Ei):
+    return Ei[1, 1].dx(0).dx(0) + Ei[0, 0].dx(1).dx(1) - 2*Ei[0, 1].dx(0).dx(1)
 
-print("The " + problem + " problem. Mesh clscale is " + str(clscale))
 
-msh = Mesh("meshes/" + meshname + "_clscale" + str(clscale) + ".msh") ## Don't call it mesh, else will clash with firedrake.mesh
-print("Loaded mesh file:", "meshes/" + meshname + "_clscale" + str(clscale) + ".msh")
-print("Number of cells: " + str(FunctionSpace(msh, "DG", 0).dim())) ## TODO very weirdly, including this causes an error in the "vertices = " line below, at least with -clscale 0.04 for the traction example
-print("Mesh topological dimension:", msh.topological_dimension())
-dm = msh.topology_dm
-sec = dm.getCoordinateSection()
-coords = dm.getCoordinatesLocal()
-faces = dm.getStratumIS("exterior_facets", 1).indices
-print("All closure sizes:", [dm.vecGetClosure(sec, coords, f).size for f in faces])
-x, y = SpatialCoordinate(msh)
+def Q(E):
+    # Squared 3D deviatoric norm for the 2D strain embedded with E_zz = 0.
+    return fd.inner(E, E) - fd.tr(E)**2/3
 
-## Obtain boundary labels
-LEFT = 1
-RIGHT = 2
-TOP = 3
-BOTTOM = 4
-HOLE = 5
-dm = msh.topology_dm
-sec = dm.getCoordinateSection()
-coords = dm.getCoordinatesLocal()
-dm.removeLabel(dmcommon.FACE_SETS_LABEL)
-dm.createLabel(dmcommon.FACE_SETS_LABEL)
-faces = dm.getStratumIS("exterior_facets", 1).indices
-if problem == "traction" or problem == "inclusion":
-    for face in faces:
-        #vertices = dm.vecGetClosure(sec, coords, face).reshape(2, 2)
-        closure = dm.vecGetClosure(sec, coords, face)
-        if len(closure) != 4:
-            continue  # skip degenerate boundary entities (points, not edges)
-        vertices = closure.reshape(2, 2)
 
-        if numpy.allclose(vertices[:, 0], 0):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, LEFT)
-        elif numpy.allclose(vertices[:, 0], 1.0):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, RIGHT)
-        elif numpy.allclose(vertices[:, 1], 0):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, BOTTOM)
-        elif numpy.allclose(vertices[:, 1], 1.0):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, TOP)
+def relative(value, scale):
+    return value/scale if scale else (0.0 if value == 0 else float("inf"))
+
+
+def residual(A, state, load, ksp=None):
+    """Check relative equilibrium, using extra precision near the tolerance."""
+    with state.dat.vec as x, load.dat.vec_ro as b:
+        r = b.duplicate()
+        load_norm = b.norm()
+
+        def measure():
+            A.mult(x, r)
+            r.aypx(-1.0, b)
+            ordinary = relative(r.norm(), load_norm)
+            if RESIDUAL_RECHECK[0] <= ordinary <= RESIDUAL_RECHECK[1]:
+                # Recheck the same x before deciding whether to correct it.
+                defect, value, bound = quad_check(A, x, b)
+                r.array[:] = -defect  # The correction solves A delta = b - Ax.
+                print(f"  Residual near tolerance: double {ordinary:.3e}, "
+                      f"quadruple upper bound {value + bound:.3e}")
+                return value + bound
+            return ordinary
+
+        best_error = measure()
+        if ksp is not None and best_error > RESIDUAL_TOL / 2:
+            delta, best = b.duplicate(), x.copy()
+            try:
+                for _ in range(3):
+                    ksp.solve(r, delta)
+                    if ksp.getConvergedReason() <= 0:
+                        break
+                    x.axpy(1.0, delta)
+                    error = measure()
+                    if error < best_error:
+                        best_error = error
+                        x.copy(best)
+                    if best_error <= RESIDUAL_TOL / 2:
+                        break
+            finally:
+                best.copy(x)
+        return best_error
+
+
+class Mechanics:
+    """The baseline mixed form and mechanical solve shared by the tests."""
+
+    def __init__(self, mesh, kappa, mu, d, *, quadrature_degree=8,
+                 eps_u=1e-6, eps_p=1e-6):
+        self.mesh = mesh
+        H = fd.FunctionSpace(mesh, "HCT", 3)
+        U = fd.VectorFunctionSpace(mesh, "CG", 2)
+        self.W = H*H*H*U*U
+        self.state = fd.Function(self.W)
+        quad = {"quadrature_degree": quadrature_degree}
+        self.dx = fd.dx(domain=mesh, metadata=quad)
+        self.ds = fd.ds(domain=mesh, metadata=quad)
+        self.eps_u, self.eps_p = fd.Constant(eps_u), fd.Constant(eps_p)
+        self.tests = fd.TestFunctions(self.W)
+
+        # Equation (42). Ei and Fi are symmetric tensors, p and q are vectors.
+        trial = fd.TrialFunctions(self.W)
+        Ei_trial, Fi = tensor(trial), tensor(self.tests)
+        u_trial, p_trial = trial[3:]
+        v, q = self.tests[3:]
+        E_trial = Ei_trial + strain(u_trial)
+        stress = 2*mu*E_trial + (kappa - 2*mu/3)*fd.tr(E_trial)*fd.Identity(2)
+        self.a = (fd.inner(stress, Fi + strain(v))
+                  + d*inc(Ei_trial)*inc(Fi)
+                  + self.eps_u*fd.inner(u_trial, v) + fd.inner(strain(p_trial), Fi)
+                  + fd.inner(Ei_trial, strain(q)) - self.eps_p*fd.inner(p_trial, q))*self.dx
+
+        self.kappa, self.mu, self.d = kappa, mu, d
+        self.quadrature_degree = quadrature_degree
+
+    def traction(self, displacement, args):
+        loads = {tag: vector for tag, vector in enumerate(
+            (args.left, args.right, args.top, args.bottom), 1) if any(vector)}
+        if not loads:
+            return fd.inner(fd.Constant((0., 0.)), displacement)*self.dx
+        return sum(fd.inner(fd.as_vector(t), displacement)*self.ds(tag) for tag, t in loads.items())
+
+    def set_load(self, L, *, options_prefix=None):
+        self.L = L
+        self.load = fd.assemble(L)
+        problem = fd.LinearVariationalProblem(self.a, L, self.state, constant_jacobian=False)
+        self.solver = fd.LinearVariationalSolver(problem, options_prefix=options_prefix,
+            solver_parameters={
+                "mat_type": "aij", "ksp_type": "preonly", "pc_type": "lu",
+                "pc_factor_mat_solver_type": "mumps",
+            })
+
+    def solve(self, residual_check=residual):
+        self.solver.solve()
+        ksp = self.solver.snes.getKSP()
+        if ksp.getConvergedReason() <= 0:
+            raise RuntimeError("MUMPS solve did not succeed")
+        A, _ = ksp.getOperators()
+        return residual_check(A, self.state, self.load, ksp)
+
+    def fields(self, state=None):
+        parts = fd.split(self.state if state is None else state)
+        Ei = tensor(parts)
+        u, p = parts[3:]
+        return Ei, u, p, Ei + strain(u), inc(Ei)
+
+
+_FIELD_NAMES = ("Ei_xx", "Ei_yy", "Ei_xy", "displacement", "auxiliary_multiplier")
+
+
+def _layout(mesh):
+    """Check that the same serial degrees of freedom describe the same basis on reload."""
+    from hashlib import sha256
+
+    digest = sha256()
+    spaces = (mesh.coordinates.function_space(), fd.FunctionSpace(mesh, "HCT", 3),
+              fd.VectorFunctionSpace(mesh, "CG", 2), fd.FunctionSpace(mesh, "DG", 0))
+    for array in (mesh.coordinates.dat.data_ro, mesh.cell_sizes.dat.data_ro,
+                  mesh.topology.entity_orientations, *(V.cell_node_map().values for V in spaces)):
+        digest.update(array.tobytes())
+    return digest.hexdigest()
+
+
+def save_solution(file, model, error, *, cycle=1, stage="mechanical", theta=None, options=None):
+    """Save each mechanical state with the material used to solve it."""
+    mesh = model.mesh
+    root = file.h5pyfile
+    if "cycles" not in root:
+        file.save_mesh(mesh)
+        # Vertex derivatives in the HCT basis are scaled by these mesh sizes.
+        file.save_function(mesh.cell_sizes, name="hct_cell_sizes")
+        root.attrs.update(mesh_name=mesh.name, layout=_layout(mesh), kappa=float(model.kappa),
+                          eps_u=float(model.eps_u), eps_p=float(model.eps_p),
+                          quadrature_degree=model.quadrature_degree)
+        if options is not None:
+            root.attrs.update(problem=options.problem, mode=options.mode)
         else:
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, HOLE)
-else: ## necking
-    PERFORATIONS = 5
-    for face in faces:
-        vertices = dm.vecGetClosure(sec, coords, face).reshape(2, 2)
-        if numpy.allclose(vertices[:, 0], 0):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, LEFT)
-        elif numpy.allclose(vertices[:, 0], 1.0):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, RIGHT)
-        elif numpy.allclose(vertices[:, 1], 0):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, BOTTOM)
-        elif numpy.allclose(vertices[:, 1], 0.5):
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, TOP)
+            root.attrs.update(problem="square", mode="manufactured")
+        if theta is None:
+            # Inclusion has tagged DG0 coefficients. The square uses a quadratic d.
+            for name, value in (("mu", model.mu), ("d", model.d)):
+                if not isinstance(value, fd.Function):
+                    value = fd.Function(fd.FunctionSpace(mesh, "CG", 2)).interpolate(value)
+                file.save_function(value, name=name)
         else:
-            dm.setLabelValue(dmcommon.FACE_SETS_LABEL, face, PERFORATIONS)
+            root.attrs.update(mu0=options.mu0, k=options.k)
+            if options.mode != "fixed":  # The fixed-theta study has no material updates.
+                root.attrs.update(sampling=options.sampling, stopping=options.stopping,
+                                  material_iterations=options.material_iterations, cycles=options.cycles)
+        root.create_group("cycles")
+
+    # Firedrake's standard HCT export projects each macroelement onto a single
+    # cubic. Store the original degrees of freedom instead, with their layout.
+    group = root.create_group(f"cycles/{cycle}/{stage}")
+    for name, field in zip(_FIELD_NAMES, model.state.subfunctions, strict=True):
+        group.create_dataset(name, data=field.dat.data_ro)
+    if theta is not None:
+        group.create_dataset("theta", data=theta.dat.data_ro)
+    group.attrs["relative_residual"] = error
+    root.flush()
 
 
-## Refresh Firedrake's cached exterior-facet marker list after manual relabelling.
-marker_ids = dm.getLabelIdIS(dmcommon.FACE_SETS_LABEL)
-
-if marker_ids is None:
-    raise RuntimeError("No exterior boundary markers were created.")
-
-msh.exterior_facets.unique_markers = sorted(
-    int(marker) for marker in marker_ids.indices
-)
-
-print(
-    "Boundary markers recognised by Firedrake:",
-    msh.exterior_facets.unique_markers
-)
+def load_solution(path, cycle=None, stage=None):
+    """Recover a mechanical snapshot, defaulting to the last solve of the last cycle."""
+    with fd.CheckpointFile(str(path), "r") as file:
+        # Release the HDF5 groups before Firedrake closes its file handle.
+        return _read_solution(file, cycle, stage)
 
 
-if problem == "inclusion":
-    mu_A_inside = 1e-3
-    mu_A_outside = 0.3
-    mu_D_inside = (1e-5)/2
-    mu_D_outside = (1e3)/2
-    
-    ## I presume this could instead be done with labels
-    R = 0.15
-    difference = sqrt( (x - 0.5)**2 + (y - 0.5)**2 ) - R
-    indicator = conditional(ge(difference, 0), 0.0, 1.0)
-    inside_indicator = project(indicator, FunctionSpace(msh, "DG", 0))
-    outside_indicator = project(1.0 - indicator, FunctionSpace(msh, "DG", 0))
+def _read_solution(file, cycle, stage):
+    from types import SimpleNamespace
 
-e1 = Constant([1, 0])
-#e1 = as_vector([1, 0])
-e2 = Constant([0, 1])
-#e2 = as_vector([0, 1])
+    root = file.h5pyfile
+    meta = root.attrs
+    mesh = file.load_mesh(name=meta["mesh_name"])
+    mesh.cell_sizes = file.load_function(mesh, "hct_cell_sizes")
+    if _layout(mesh) != meta["layout"]:
+        raise ValueError("The saved HCT basis or mesh ordering differs from this installation")
+    if cycle is None:
+        cycle = max(map(int, root["cycles"]))
+    solves = root[f"cycles/{cycle}"]
+    if stage is None:
+        stage = "final_mechanical" if "final_mechanical" in solves else "mechanical"
+    group = solves[stage]
+    H = fd.FunctionSpace(mesh, "HCT", 3)
+    U = fd.VectorFunctionSpace(mesh, "CG", 2)
 
-## Choice of elements, and fix all polynomial degrees
-#incomp_strain_elt = "HCT"
-#incomp_strain_elt = "Regge"
-incomp_strain_elt = args.incomp_strain_elt
-## The lowest order for which HCT is defined is 3
-#incomp_strain_deg = 3
-incomp_strain_deg = args.incomp_strain_deg
+    def field(name, space):
+        f = fd.Function(space, name=name)
+        f.dat.data[:] = group[name][...]
+        return f
 
-if incomp_strain_elt == "HCT":
-    ## The paper says P2 for u and p (where HCT is cubic), but could also do disp degree of incomp_strain_deg + 1, due to strain = incomp strain Ei + epsilon(u). Disp deg = strain deg + 1 is also suggested by the Regge complex.
-    ## Amstutz says he chose 1 higher degree for E_i because we 'work with' inc E_i and epsilon(u), but these are resp. [the inc of the incompatible strain], and [the compatible strain]
-    disp_deg = incomp_strain_deg - 1
-    pressure_deg = incomp_strain_deg - 1
-else: ## Regge
-    disp_deg = incomp_strain_deg + 1
-    pressure_deg = incomp_strain_deg + 1 # ? TODO. It was indeed + 1 in my notes/slides
-
-## This choice of degree is since 2 derivs fall on Ei, then 2 derivs fall on epsilon(u) -- ALTHOUGH in fact latter vanishes since inc(epsilon(u)) is always 0.
-incE_deg = max(1, incomp_strain_deg - 2, disp_deg - 3)
-#theta_deg = 0 
-theta_deg = args.theta_deg
-## Choice of degree here: |dev(Ei + epsilon(u))|^2 has degree 2*(incomp_strain_deg + disp_deg), and mu_A(theta) is rational (the reciprocal of something affine in theta), so just make large.
-sigma_M_squared_deg = 2*(incomp_strain_deg + disp_deg) + 10
-## E = Ei + 1 deriv of u
-E_deg = max(1, incomp_strain_deg, disp_deg - 1)
-
-## Vector-valued column-wise rot acting on matrix fields
-## (should coincide with row-wise rot by symmetry of the matrix)
-def Rot(e):
-    #return as_vector([curl([e[0, 0], e[0, 1]]), curl([e[1, 0], e[1, 1]])])
-    return as_vector([curl(dot(e, e1)), curl(dot(e, e2))])
-    #return [curl(dot(e, e1)), curl(dot(e, e2))]
-
-def inc(e):
-    #return curl(Rot(e))
-    return Dx(Dx(e[1, 1], 0), 0) + Dx(Dx(e[0, 0], 1), 1) - 2*Dx(Dx(e[0, 1], 1), 0)
-
-def L2norm(fn):
-    return sqrt(assemble(inner(fn, fn)*dx))
-
-## Linearised strain tensor
-def epsilon(u):
-    return 0.5*(grad(u) + grad(u).T)
-
-## Jump operator for the vector-valued quantity A 
-## dotted with N, with N = n or t.
-def Jump(A, N):
-    #return 2*avg(outer(A, N))
-    return 2*avg(inner(A, N))
-
-## Total strain = incompatible strain + epsilon(u) (Beltrami decomp)
-def fullstrain(Ei, u):
-    return Ei + epsilon(u)
-
-n = FacetNormal(msh)
-## Unit tangent defined by ACW rotation of the normal
-#t = as_vector([- dot(n, e2), dot(n, e1)])
-## Adapted from Guosheng's code hdg2d.py, doing not tangent but tangential COMPONENT
-#def tang_component(vec):
-#    return vec - dot(vec, n)*n
-
-h = CellDiameter(msh) 
-
-## Note to self: dS is interior edges
-d_all_edges = ds + dS
-
-def discrete_airy_D_inc(Ei, Fi, theta): # D depends on theta
-    ## Discrete weak form of airy(D inc E), which in 3D is inc(D inc E)
-    if incomp_strain_elt == "HCT":
-        return exact_airy_D_inc(Ei, Fi, theta)
-    else: ## Regge
-        ## TODO see how the D coefficient should be incorporated into the rest of the DG version of airy_D_inc
-        airy_D_inc = (
-#            inner(inc(Ei), inc(Fi))*dx
-            inner((lam_D + 2*mu_D(theta))*inc(Ei), inc(Fi))*dx ## the coeff here is just 1/theta
-            ## TODO Rest of discrete form for Regge to be settled by FA.
-        )
-        return airy_D_inc
-
-def exact_airy_D_inc(Ei, Fi, theta): ## D depends on theta
-    a = (
-        #inner(inc(Ei), inc(Fi))*dx
-        inner((lam_D + 2*mu_D(theta))*inc(Ei), inc(Fi))*dx ## the coeff here is just 1/theta
-    )
-    return a
-
-I = Identity(2)
-
-## Bulk modulus; always assumed constant (near top of p18)
-kappa_A = Constant(83)
-## Shear modulus
-mu_0 = 38.46 ## This one cannot be a Constant() due to being used in numpy etc.
-k = 1e4 ## Similarly cannot be Constant()
-#print("k/mu_0 = " + str(k/mu_0)) ## since this is a term in h'(r)
-## Eq. (39)
-gamma = (sigma_Y**2)/(4*k) ## Similarly cannot be Constant()
-
-theta_min = 1e-3
-
-## top of p18
-lam_D = 0.0
-
-## Eq. (6)
-def lam_A(theta):
-    return kappa_A - (2/3)*mu_A(theta)
-
-def tr(Ei):
-    return Ei[0, 0] + Ei[1, 1]
-
-## Eq. (38)
-def tilde_mu(theta):
-    return k/theta
-
-## Eq. (37)
-## This is decreasing in theta.
-def mu_A(theta):
-    if problem == "inclusion":
-        return mu_A_inside*inside_indicator + mu_A_outside*outside_indicator
+    Ei = tensor([field(name, H) for name in _FIELD_NAMES[:3]])
+    u = field("displacement", U)
+    p = field("auxiliary_multiplier", U)
+    theta = None
+    if "theta" in group:
+        theta = field("theta", fd.FunctionSpace(mesh, "DG", 0))
+        mu, d = 1/(1/meta["mu0"] + theta/meta["k"]), 1/theta
     else:
-        mu_A_inv = (1/mu_0) + (1/tilde_mu(theta))
-        return 1.0/mu_A_inv
+        mu, d = file.load_function(mesh, "mu"), file.load_function(mesh, "d")
+    dx = fd.dx(domain=mesh, metadata={"quadrature_degree": int(meta["quadrature_degree"])})
+    return SimpleNamespace(problem=meta["problem"], mode=meta["mode"], mesh=mesh,
+                           sampling=meta.get("sampling"), stopping=meta.get("stopping"),
+                           material_iterations=meta.get("material_iterations"), cycles=meta.get("cycles"),
+                           cycle=cycle, stage=stage, dx=dx, Ei=Ei, u=u, p=p,
+                           E=Ei + strain(u), theta=theta, mu=mu, d=d, kappa=meta["kappa"],
+                           eps_u=meta["eps_u"], eps_p=meta["eps_p"],
+                           relative_residual=group.attrs["relative_residual"])
 
-## NEW for HCT formulation
-def as_sym_matrix(Ei1, Ei2, Ei3):
-    return as_tensor([[Ei1, Ei2], [Ei2, Ei3]])
 
-## Eq. (5)
-def A(Ei, theta):
-    return 2*mu_A(theta)*Ei + lam_A(theta)*tr(Ei)*I
+def parse_options(argv=None):
+    cases = ("traction", "necking", "inclusion")
+    sampling_rules = ("barycentre", "cell-average")
+    stopping_rules = ("fixed", "converged")
+    edges = ("left", "right", "top", "bottom")
+    evolving = ("mu0", "k", "theta_min", "theta_initial", "yield_squared")
+    fixed = ("mu_inside", "mu_outside", "d_inside", "d_outside")
+    refinement_sizes = ("rim_radius", "band_extent", "band_offset",
+                        "band_slope", "band_half_width")
+    refinement_counts = ("hole_levels", "band_levels", "max_cells")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="Override values in the bundled config.toml")
+    parser.add_argument("--problem", choices=cases)
+    parser.add_argument("--mode", choices=tuple(ITERATION_LIMITS),
+                        help="Preset for sampling, local iterations and stopping. Paper uses the original update.")
+    parser.add_argument("--sampling", choices=sampling_rules,
+                        help="Evaluate each material input at the triangle centre or average it over the triangle")
+    parser.add_argument("--stopping", choices=stopping_rules,
+                        help="Run a fixed number of cycles or check convergence with --cycles as the cap")
+    parser.add_argument("--cycles", type=int, help="Fixed number of cycles or convergence cap")
+    parser.add_argument("--material-iterations", type=int, help="Maximum local iterations per triangle per theta update")
+    parser.add_argument("--cells", type=int, help="Exact input triangle count, before local refinement")
+    parser.add_argument("--mesh", type=Path, help="Select a mesh file directly")
+    parser.add_argument("--output-dir", type=Path,
+                        help="Mesh destination or new directory for solve results")
+    parser.add_argument("--mesh-only", action=argparse.BooleanOptionalAction,
+                        help="Save the mesh in meshes/ by default and skip the solve")
+    for key in ("kappa", "eps_u", "eps_p", *evolving, *fixed, *refinement_sizes):
+        parser.add_argument("--" + key.replace("_", "-"), type=float)
+    for key in refinement_counts:
+        parser.add_argument("--" + key.replace("_", "-"), type=int)
+    for edge in edges:
+        parser.add_argument("--" + edge, type=float, nargs=2, metavar=("FX", "FY"),
+                            help=f"Traction vector on the {edge} edge")
+    cli = parser.parse_args(argv)
 
-## Above Eq. (34)
-def mu_D(theta):
+    case_types = {"kappa": float, "cells": int, "meshes": dict,
+                  "paper_cycles": int, "converged_cycles": int,
+                  **dict.fromkeys(edges, list)}
+    types = {
+        "run": {"problem": str, "mode": str, "sampling": str, "stopping": str,
+                "cycles": int, "cells": int,
+                "material_iterations": int, "barycentre_material_iterations": int,
+                "paper_material_iterations": int, "converged_material_iterations": int,
+                "mesh": Path, "output_dir": Path,
+                "mesh_only": bool, "eps_u": float, "eps_p": float},
+        "traction": {**case_types, **dict.fromkeys(evolving, float)},
+        "necking": {**case_types, **dict.fromkeys(evolving, float)},
+        "inclusion": {**case_types, **dict.fromkeys(fixed, float)},
+        "refinement": {**dict.fromkeys(refinement_counts, int),
+                       **dict.fromkeys(refinement_sizes, float)},
+    }
+    settings = {section: {} for section in types}
+
+    def finite_number(value):
+        return type(value) in (float, int) and math.isfinite(value)
+
+    def mesh_catalog(value, directory):
+        if not isinstance(value, dict):
+            raise ValueError("meshes must be a table of triangle counts and paths")
+        result = {}
+        for count, path in value.items():
+            if not count.isdecimal() or int(count) <= 0 or type(path) is not str or not path:
+                raise ValueError("meshes requires positive triangle counts and non-empty paths")
+            if int(count) in result:
+                raise ValueError(f"duplicate mesh count {count}")
+            result[int(count)] = (directory / path).resolve()
+        return result
+
+    def read_config(path):
+        path = path.resolve()
+        try:
+            with path.open("rb") as stream:
+                data = tomllib.load(stream)
+            for section, values in data.items():
+                if section not in types or not isinstance(values, dict):
+                    raise ValueError(f"invalid section {section!r}")
+                for key, value in values.items():
+                    kind = types[section].get(key)
+                    if kind is None:
+                        raise ValueError(f"unknown setting {section}.{key}")
+                    if kind is dict:
+                        catalog = mesh_catalog(value, path.parent)
+                        settings[section].setdefault(key, {}).update(catalog)
+                        continue
+                    if kind is Path and type(value) is str and value:
+                        value = (path.parent / value).resolve()
+                    elif kind is float and finite_number(value):
+                        value = float(value)
+                    elif kind is list and type(value) is list and len(value) == 2 and all(
+                            finite_number(component) for component in value):
+                        pass
+                    elif kind in (float, Path, list) or type(value) is not kind:
+                        raise ValueError(f"invalid value for {section}.{key}")
+                    settings[section][key] = value
+        except (OSError, ValueError, OverflowError) as error:
+            parser.error(f"{path}: {error}")
+
+    read_config(HERE / "config.toml")
+    if cli.config is not None:
+        read_config(cli.config)
+    run = settings["run"]
+    problem, mode = cli.problem or run.get("problem"), cli.mode or run.get("mode")
+    if problem not in cases or mode not in ITERATION_LIMITS:
+        parser.error("Choose a valid problem and mode")
+    case = settings[problem]
+    values = {**run, **case, **settings["refinement"]}
+    values.update(problem=problem, mode=mode)
     if problem == "inclusion":
-        return mu_D_inside*inside_indicator + mu_D_outside*outside_indicator
+        # Shared theta settings in [run] do not apply to a fixed-material solve.
+        for key in ("sampling", "stopping", "material_iterations", "cycles"):
+            values.pop(key, None)
+    values.update({key: value for key, value in vars(cli).items() if value is not None})
+
+    def require(key):
+        if key not in values:
+            parser.error(f"Missing setting {key}")
+        return values[key]
+
+    # Each explicit setting overrides just that part of the preset.
+    values.setdefault("sampling", "cell-average" if mode == "converged" else "barycentre")
+    values.setdefault("stopping", "converged" if mode == "converged" else "fixed")
+    if values["sampling"] not in sampling_rules:
+        parser.error("Use sampling = 'barycentre' or 'cell-average'")
+    if values["stopping"] not in stopping_rules:
+        parser.error("Use stopping = 'fixed' or 'converged'")
+    if "cycles" not in values:
+        values["cycles"] = require("paper_cycles" if values["stopping"] == "fixed" else "converged_cycles")
+    cycles = require("cycles")
+    if cycles < 1 or (problem == "inclusion" and cycles != 1):
+        parser.error("Use a positive cycle count and exactly one cycle for inclusion")
+    if "material_iterations" not in values:
+        values["material_iterations"] = require(f"{mode}_material_iterations")
+    if not 1 <= values["material_iterations"] <= ITERATION_LIMITS[mode]:
+        parser.error(f"Use 1–{ITERATION_LIMITS[mode]} material iterations in {mode} mode")
+    physical, unused = (fixed, evolving) if problem == "inclusion" else (evolving, fixed)
+    if any(getattr(cli, key) is not None for key in unused):
+        parser.error("Some command-line material parameters are for a different problem")
+    for key in ("kappa", "eps_u", "eps_p", *physical):
+        if not finite_number(require(key)) or values[key] <= 0:
+            parser.error(f"{key} must be finite and positive")
+    if problem != "inclusion" and values["theta_initial"] < values["theta_min"]:
+        parser.error("theta_initial must be at least theta_min")
+    for edge in edges:
+        if not all(finite_number(value) for value in require(edge)):
+            parser.error(f"{edge} traction must have finite components")
+
+    for key in ("hole_levels", "band_levels"):
+        if require(key) < 0:
+            parser.error(f"{key} must be nonnegative")
+    if problem != "traction" and (values["hole_levels"] or values["band_levels"]):
+        parser.error("Local hole and band refinement is available for traction only")
+    for key in refinement_sizes:
+        if not finite_number(require(key)):
+            parser.error(f"{key} must be finite")
+    if any(values[key] < 0 for key in ("rim_radius", "band_extent", "band_half_width")):
+        parser.error("Refinement radii, extents and widths must be nonnegative")
+    if values.get("max_cells") is not None and values["max_cells"] < 1:
+        parser.error("max_cells must be positive")
+
+    mesh = cli.mesh if cli.mesh is not None else (run.get("mesh") if cli.cells is None else None)
+    cells = cli.cells if cli.cells is not None else (run.get("cells") if cli.mesh is None else None)
+    if mesh is None:
+        if cells is None:
+            cells = case.get("cells")
+        catalog = case.get("meshes", {})
+        if cells not in catalog:
+            choices = ", ".join(str(count) for count in sorted(catalog))
+            parser.error(f"No {problem} mesh with {cells} triangles. Catalog counts: {choices}. "
+                         "You can also supply --mesh.")
+        mesh = catalog[cells]
+    if cells is not None and cells < 1:
+        parser.error("cells must be a positive triangle count")
+    mesh = mesh.resolve()
+    if not mesh.is_file():
+        parser.error(f"Mesh file does not exist: {mesh}")
+    values.update(mesh=mesh, cells=cells, output_dir=values.get("output_dir"),
+                  mesh_only=values.get("mesh_only", False), max_cells=values.get("max_cells"))
+    return argparse.Namespace(**values)
+
+
+def main(argv=None, *, observe=None, observe_mechanics=None, options_prefix=None,
+         residual_check=residual):
+    args = parse_options(argv)
+    if fd.COMM_WORLD.size != 1:
+        raise SystemExit("Run this baseline with one MPI rank")
+    inclusion = args.problem == "inclusion"
+    fixed_cycles = args.stopping == "fixed"
+    cycles = args.cycles
+    start = perf_counter()
+    height = 0.5 if args.problem == "necking" else 1.0
+    mesh = load_mesh(args.mesh, height)
+    input_cells = mesh.num_cells()
+    if args.cells is not None and input_cells != args.cells:
+        raise SystemExit(f"{args.mesh} has {input_cells} triangles, expected {args.cells}")
+
+    refined = bool(args.hole_levels or args.band_levels)
+    if refined:
+        from meshes.refine import refine_mesh
+
+        try:
+            mesh, levels = refine_mesh(mesh, args)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        mesh = label_exterior(mesh, height)
+        for level in levels:
+            print(f"Refinement pass {level['level']}, "
+                  f"{level['parent_cells']} to {level['cells']} triangles "
+                  f"({level['marked_hole']} hole and {level['marked_bands']} band marks)",
+                  flush=True)
+
+    triangle_count = mesh.num_cells()
+    output = args.output_dir
+    if args.mesh_only:
+        output = output or HERE / "meshes"
+    elif output is None:
+        runs = HERE/"runs"
+        runs.mkdir(exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        prefix = f"{args.problem}-{triangle_count}tri-{stamp}-"
+        output = Path(tempfile.mkdtemp(prefix=prefix, dir=runs))
     else:
-        return 1.0/(2*theta)
+        output.mkdir(parents=True, exist_ok=False)
+    print(f"{args.problem}, {triangle_count} triangles. Output in {output.resolve()}", flush=True)
 
-## Unused
-## Few lines above Eq. (34), inverting the above method
-#def Theta(mu_D):
-#    return 1.0/(2*mu_D)
+    if refined or args.mesh_only:
+        from meshes.refine import mesh_base_count, mesh_filename, save_mesh, save_refined_mesh
 
-## Eq. (5)
-def D(Ei, theta):
-    return 2*mu_D(theta)*Ei + lam_D*tr(Ei)*I
+        mesh_dir = output if args.mesh_only else HERE / "meshes"
+        mesh_dir.mkdir(parents=True, exist_ok=True)
+        base_cells = mesh_base_count(args.problem, args.mesh, input_cells)
+        mesh_path = mesh_dir / mesh_filename(args.problem, base_cells, triangle_count - base_cells)
+        if args.mesh_only:
+            try:
+                save_mesh(mesh, mesh_path)
+            except FileExistsError:
+                raise SystemExit(f"Mesh already exists at {mesh_path.resolve()}. "
+                                 "Choose another destination with --output-dir.") from None
+            print(f"Saved mesh to {mesh_path.resolve()}", flush=True)
+            return
 
-## Deviator
-def dev(sig):
-    #return sig - 0.5*tr(sig)*I
-    ## 1/3 here since that's used for calculation of the von Mises stress in AS's code;
-    ## I guess it also means this is all technically 3D.
-    return sig - (1/3)*tr(sig)*I 
+        mesh_path, saved = save_refined_mesh(mesh, mesh_path)
+        message = "Saved mesh to" if saved else "Using saved mesh at"
+        print(f"{message} {mesh_path.resolve()}", flush=True)
 
-## Total work functional, top of p18
-## This is a squared norm of the full strain E, which is equivalent
-## to the H(inc) norm (with constants depending on theta).
-def W(Ei, u, theta):
-    E = fullstrain(Ei, u)
-    integral = 0.5*(
-        inner(kappa_A*tr(E), tr(E))*dx
-        + inner(2*mu_A(theta)*dev(E), dev(E))*dx
-        ## TODO come up with Regge/DG equivalent of this. Strictly, ill-defined since you can't square the Dirac delta (even as a distribution).
-        ## But this is still well-defined numerically since Firedrake will just calculate using the piecewise inc of Regge.
-        + inner(2*mu_D(theta)*inc(E), inc(E))*dx
-    )
-    return assemble(integral)
+    if not inclusion:
+        print(f"Theta update: {args.sampling} sampling, up to {args.material_iterations} local iterations per triangle.")
+        print(f"Outer loop: {cycles} fixed cycles." if fixed_cycles else
+              f"Outer loop: check convergence after each update, up to {cycles} cycles.")
 
-## Overall energy fnl.
-## Eq. (36)
-def energy(Ei, u, theta):
-## TODO what's the meaning of "Of course, K has to be constructed in the form equation (54)." ?
-    K_integral = (
-    ## This is the same as -int(K:E), by the decomposition of E below (40), and comparing (26)
-    ## with the 2nd identity on p5. This is also used just above (41).
-        - inner(f, u)*dx
-        - inner(g_from_left, u)*ds(LEFT)
-        - inner(g_from_right, u)*ds(RIGHT)
-    )
-    if problem == "inclusion":
-        K_integral += (
-            - inner(g_from_bottom, u)*ds(BOTTOM)
-            - inner(g_from_top, u)*ds(TOP)
-        )
+    DG0 = fd.FunctionSpace(mesh, "DG", 0)
+    dx = fd.dx(domain=mesh, metadata={"quadrature_degree": 8})
+    cell_test = fd.TestFunction(DG0)
+    cell_area = fd.assemble(cell_test*dx).dat.data_ro.copy()
 
-    theta_integral = (
-        inner(gamma*theta, Constant(1))*dx ## phi(theta) = gamma*theta from Eq. (38)
-    )
-    return W(Ei, u, theta) + assemble(K_integral + theta_integral)
+    # Material and traction data. Tags 1, 2, 3, 4 are left, right, top, bottom.
+    kappa = fd.Constant(args.kappa)
+    theta = None
+    if inclusion:
+        inside = fd.assemble(cell_test*dx(1)).dat.data_ro.copy()
+        outside = fd.assemble(cell_test*dx(2)).dat.data_ro.copy()
+        mask = inside/cell_area > 0.5
+        if (not mask.any() or mask.all()
+                or not np.allclose(inside, cell_area*mask, rtol=1e-12, atol=0)
+                or not np.allclose(outside, cell_area*~mask, rtol=1e-12, atol=0)):
+            raise ValueError("Inclusion requires fitted cell tags 1 (inside) and 2 (outside)")
+        mu, d = fd.Function(DG0), fd.Function(DG0)
+        mu.dat.data[:] = np.where(mask, args.mu_inside, args.mu_outside)
+        d.dat.data[:] = np.where(mask, args.d_inside, args.d_outside)
+    else:
+        mu0, k, theta_min = args.mu0, args.k, args.theta_min
+        gamma = args.yield_squared/(4*k)
+        theta = fd.Function(DG0, name="theta").assign(args.theta_initial)
+        mu, d = 1/(1/mu0 + theta/k), 1/theta
+    model = Mechanics(mesh, kappa, mu, d, eps_u=args.eps_u, eps_p=args.eps_p)
+    model.set_load(model.traction(model.tests[3], args), options_prefix=options_prefix)
+    state = model.state
+    Ei, u, p, E, incompatibility = model.fields()
+    internal_form = (kappa/2*fd.tr(E)**2 + mu*Q(E) + d/2*incompatibility**2)*dx
+    work_form = model.traction(u, args)
+    cost_form = None if inclusion else gamma*theta*dx
 
-## Save a plot of all variables of interest
-def save_plot(Ei, u, p, theta, time):
-    ## Plot the solutions
-    E = fullstrain(Ei, u)
-    E = project(E, FullStrainTensorSpace)
-    incE = inc(E) ## Could do with only Ei here, since inc(epsilon(u)) == 0.
-    incE = project(incE, FunctionSpace(msh, FiniteElement("DG", msh.ufl_cell(), incE_deg)))
+    def cell_values(expression):
+        if args.sampling == "barycentre":
+            return fd.Function(DG0).interpolate(expression).dat.data_ro.copy()
+        return fd.assemble(expression*cell_test*dx).dat.data_ro.copy()/cell_area
 
-    ## above eq. (39). Note this is of the full strain E, not just the incomp strain Ei
-    sigma_M_squared = 4*mu_A(theta)*mu_A(theta)*inner(dev(E), dev(E))
-    sigma_M_squared = project(sigma_M_squared, FunctionSpace(msh, FiniteElement("DG", msh.ufl_cell(), sigma_M_squared_deg)))
-    ## Losslessly project/interpolate the incomp_strain into matrix Lagrange space of same degree, so can name the variable. This is also needed in order to plot it. It is lossless if project into DG.
+    def minimize_theta(q_values, inc2_values):
+        return update_material(q_values, inc2_values, mu0=mu0, k=k, gamma=gamma,
+                               theta_min=theta_min, mode=args.mode,
+                               max_iterations=args.material_iterations)
 
-    ## Plot the sign of the von Mises bound (39). This quantity has the same polynomial degree as sigma_M_squared.
-    yield_squared_minus_sigma_M_squared = project(Constant(sigma_Y**2) - sigma_M_squared, FunctionSpace(msh, FiniteElement("DG", msh.ufl_cell(), sigma_M_squared_deg)))
+    def material_stationarity(q_values, inc2_values):
+        # KKT violation for theta >= theta_min.
+        t = theta.dat.data_ro.astype(np.longdouble)
+        slope = gamma - k*q_values/(t + k/mu0)**2 - inc2_values/(2*t**2)
+        return float(np.max(np.where(t == theta_min, np.maximum(-slope, 0), abs(slope))))
 
-    u = project(scale_displacement*u, VectorFunctionSpace(msh, "CG", disp_deg))
+    def l2(field):
+        return float(fd.assemble(fd.inner(field, field)*dx))**0.5
 
-    Ei = project(Ei, IncompStrainTensorSpace)
-    mu_A_theta = assemble(interpolate(mu_A(theta), thetaspace)) ## lossy, although a rational function of DG0 would still be DG0.
-    Ei.rename("incompatible strain Ei")
-    u.rename("displacement")
-    p.rename("pressure")
-    theta.rename("theta")
-    mu_A_theta.rename("mu_A(theta)")
-    E.rename("full strain")
-    incE.rename("inc of full strain")
-    sigma_M_squared.rename("von Mises stress squared")
-    yield_squared_minus_sigma_M_squared.rename("yield stress squared minus von Mises stress squared")
+    mechanical_seconds = material_seconds = 0.0
+    last_update = None
 
-    outfile.write(Ei, u, p, theta, mu_A_theta, E, incE, sigma_M_squared, yield_squared_minus_sigma_M_squared, time = time) ## This command is independent of HCT vs Regge
+    def solve_mechanics():
+        nonlocal mechanical_seconds
+        started = perf_counter()
+        residual_value = model.solve(residual_check)
+        mechanical_seconds += perf_counter() - started
+        return residual_value
 
-## Define the methods to be used in bisection/Newton for the theta update, so they aren't 
-## redefined for each DOF.
-## TODO they had been defined WITHIN update_theta_dof since they depended on r_star, which 
-## depends on the DOF, but could remove this dependence, at the cost of not being able to ALSO 
-## print out r_star upon failure. The cost of passing an extra parameter is presumably less 
-## than the cost of redefining these 2 or 3 methods with each DOF.
-## I REALISE NOW they also depend on a, b, hence do depend on the dof.
-## So TODO define these instead via lambdas, within the update_theta_dof method?
-def h(r, a, b): # on p28
-    ## No need for this strictly, but may as well test its value
-    return 2*sqrt(b*r) - (sqrt(a*mu_0) - sqrt(k*(1 - r)/mu_0))**2
+    def print_summary(cycle, residual_value):
+        print("\nRun summary")
+        print(f"  Relative mechanical residual (cycle {cycle}): {residual_value:.3e}")
+        if last_update is not None:
+            update_cycle, missed = last_update
+            print(f"  Theta update (cycle {update_cycle}): {missed:,} of {triangle_count:,} "
+                  "triangles missed the local tolerance")
+        print(f"  Mechanical solves: {mechanical_seconds:.3f} s")
+        if last_update is not None:
+            print(f"  Material updates: {material_seconds:.3f} s")
+        print(f"Elapsed time: {perf_counter() - start:.2f} s", flush=True)
 
-def h_prime(r, a, b, r_star): ## easily checked by hand/Wolfram Alpha
-    ## This causes division by zero for r near 0 or 1.
-    try:
-        #hprime = sqrt(b/r) - sqrt(a*k/(1 - r)) + k/mu_0
-        return sqrt(b/r) - sqrt(a*k/(1 - r)) + k/mu_0
-        #hprime = sqrt(b/r) - (sqrt(a*mu_0) - sqrt(k*(1 - r)/mu_0))*sqrt(k/(mu_0*(1 - r))) # alternative form
-        #print("h' worked for r* = " + str(r_star) + " and r = " + str(r))
-    except:
-        print("h' failed for r* = "+ str(r_star) + " and r = " + str(r))
-        #hprime = 1e10
-        return 1e10
-    #return hprime
+    # Each history row describes the current pair (mechanics, material).
+    with (fd.CheckpointFile(str(output/"solution.h5"), "w") as snapshots,
+          (output/"history.csv").open("w", newline="") as stream):
+        history = csv.writer(stream)
+        history.writerow(("cycle", "stage", "internal_energy", "objective",
+                          "relative_residual", "material_kkt", "cells_at_local_limit",
+                          "elapsed_seconds"))
 
-def h_prime_prime(r, a, b, r_star): ## easily checked by hand/Wolfram Alpha
-    ## This causes division by zero for r near 0 or 1.
-    try:
-        #hprimeprime = - (1/2)*sqrt(b/(r**3)) - (1/2)*sqrt(k*a/((1 - r)**3))
-        return - (1/2)*sqrt(b/(r**3)) - (1/2)*sqrt(k*a/((1 - r)**3))
-        #print("h'' worked for r* = " + str(r_star) + " and r = " + str(r))
-    except:
-        print("h'' failed for r* = "+ str(r_star) + " and r = " + str(r))
-        #hprimeprime = 1e10
-        return 1e10
-    #return hprimeprime
+        def record(cycle, stage, error=None, kkt=None, limited=None):
+            internal = float(fd.assemble(internal_form))
+            cost = 0.0 if inclusion else float(fd.assemble(cost_form))
+            work = float(fd.assemble(work_form))
+            objective = internal - work + cost
+            history.writerow((cycle, stage, internal, objective, error, kkt, limited,
+                              perf_counter() - start))
+            stream.flush()
+            if observe is not None:
+                observe(cycle, stage, mesh, u, model.ds, work, error, kkt)
+            if stage in ("mechanical", "final_mechanical"):
+                save_solution(snapshots, model, error, cycle=cycle, stage=stage, theta=theta, options=args)
+                if observe_mechanics is not None:
+                    observe_mechanics(cycle, stage, model, error, output)
+            return objective
 
-## The Newton loop (or bisection) at each DOF of theta
-bisection_Nmax = 50 ## 50 was used in Amstutz' MATLAB code
-bisection_iterate_tol = 1e-2 ## Was previously taking both these bisection tolerances as 1e-12, then bisection_EPS as 1e-13
-bisection_residual_tol = 1e-9
-bisection_EPS = 1e-13 ## 1e-8 in Amstutz's MATLAB bisection code, but I've found r can become within 1e-8 of 1. NOTE it does not make sense for this to be larger than bisection_iterate_tol!
-bisection_left_EPS = 1e-8
-bisection_right_EPS = 1e-8
-
-newton_Nmax = 10 ## 10 was used in Amstutz' FreeFEM code (for the traction and necking examples), [TODO? with inclusion], 20 in the MATLAB code
-newton_iterate_tol = 1e-7 ## Previously was taking both these Newton tolerances as 1e-12, then newton_EPS as 1e-13
-newton_residual_tol = 1e-7
-newton_EPS = 1e-8 ## As above, it does not make sense for this to be larger than newton_iterate_tol!
-############ Once again, it's useful to keep all the above for the comments (e.g. what values were used in the paper etc.)
-bisection_Nmax = args.nonlinear_nmax
-newton_Nmax = args.nonlinear_nmax
-############
-
-## tol just for checking whether a, b are zero
-tol = 1e-12
-def update_theta_dof(a, b, method):
-    ## Get rid of the trivial cases that either a or b is zero
-    if (abs(a) < tol) and (abs(b) < tol):
-        return 0
-    elif (abs(a) < tol) and (b > 0): ## Writing it this way just to make it more readable.
-        ## Of course, this technically can overlap with the previous if condition.
-        return sqrt(b)
-    elif (a > 0) and (abs(b) < tol):
-        ## Note: if a is still essentially 0, then this returns -(k/mu_0) which is negative,
-        ## so is ignored in the theta update due to the max(0, .)
-        return sqrt(a*k) - (k/mu_0)
-    ## If got to THIS stage, then h' should admit a root in (0, 1)
-    ## although possibly not in [r*, 1).
-
-    ## Regularise b
-    #b += bisection_left_EPS
-
-    ## Here a, b are as in the abstract form from the paper appendix.
-    
-    #r_star = -1 ## This is set within the choice of method (bisection or Newton).
-    ## In bisection, to mimic Amstutz's MATLAB code flowrule.m, while in Newton to mimic Amstutz's FreeFEM code traction.edp
-    ## -> NO changing to check whether h'(r*) <= 0, since that just means within [r*, 1), h' has no roots and r* is the maximiser of h. Use the generic value tol as "zero" to regularise.
-    r_star = max(tol, 1 - (a*(mu_0**2)/k))
-
-    if h_prime(r_star, a, b, r_star) <= 0:
-        r = r_star
-    elif method == "bisection":
-        ## Bisection method to find the root of h_prime, to maximise h
-        ## Slight regularisation in order to avoid division by zero when initially evaluating h'(0) or h'(1), i.e. EPS should be zero
-        #r_star = max(bisection_EPS, 1 - (a*(mu_0**2)/k) - bisection_EPS) # This 2nd instance of EPS was not there in Amstutz's MATLAB bisection code; it's to deal with the case a = 0, giving r* = 1
-        r_star = max(bisection_left_EPS, 1 - (a*(mu_0**2)/k)) ## from Amstutz's MATLAB bisection code
-        
-        ## Define endpoints of the interval
-        left = r_star
-        #print("r_star = " + str(r_star))
-        right = 1 - bisection_right_EPS
-        
-        ## Check whether the sign condition for starting bisection is fulfilled. This should be true, 
-        ## now that a, b > 0 and h'(r*) > 0.
-        #sgn = numpy.sign(h_prime(left, a, b, r_star)*h_prime(right, a, b, r_star))
-        ##print(sgn)
-        #try:
-        #    assert sgn < 0
-        #except:
-        #    print("Sign assumption for bisection failed, with left = " + str(left) + ", b = " + str(b) + ", h'(left) = " + str(h_prime(left, a, b, r_star)) + ", right = " + str(right) + ", h'(right) = " + str(h_prime(right, a, b, r_star)) + ", sqrt(ak/(1 - left)) = " + str(sqrt(a*k/(1 - left))) + ", a = " + str(a) + ", sqrt(b/left) = " + str(sqrt(b/left)))
-        #    #raise Exception(
-        #    ## Plot h' failing to go through 0
-        #    x = numpy.linspace(left, right, 1000)
-        #    plt.figure()
-        #    plt.plot(x, [h_prime(t, a, b, r_star) for t in x])
-        #    plt.show()
-
-        j = 0
-        while True:
-        #for j in range(Nmax):
-            m = (left + right)/2
-            #print("h(r) at this point = " + str(h(m)))
-            #print("h'(m) = " + str(h_prime(m, a, b, r_star)) + ", h'(left) " + str(h_prime(left, a, b, r_star)) + ", h'(right) = " + str(h_prime(right, a, b, r_star)))
-            #print("m = " + str(m))
-            j = j + 1
-            H_PRIME = h_prime(m, a, b, r_star)
-            #if (abs((m - left)/2) < bisection_iterate_tol) or (abs(h_prime(m, a, b, r_star)) < bisection_residual_tol):
-            #if j >= bisection_Nmax: 
-            if (j >= bisection_Nmax) or (abs(H_PRIME) < bisection_residual_tol): ## Had to add this 2nd criterion to what Amtutz's MATLAB code had, since h'(m) was literally becoming 0.0
-                ## Could do a for (instead of while) loop, but then have to re-code this initial if statement
-                ## Alternative stopping criterion: relative error abs((m - left)/m) < tol
+        previous_objective = record(0, "initial")
+        consecutive = 0
+        converged = False
+        mechanical_failure = False
+        pending_material = False
+        check_matrix = None
+        if not fixed_cycles and not inclusion:
+            previous_state = fd.Function(model.W)
+            previous_parts = fd.split(previous_state)
+            previous_E = tensor(previous_parts) + strain(previous_parts[3])
+            previous_inc = inc(tensor(previous_parts))
+        for cycle in range(1, cycles + 1):
+            if not fixed_cycles and not inclusion:
+                previous_state.assign(state)
+            error = solve_mechanics()
+            pending_material = False
+            export_stage = "mechanical"
+            record(cycle, export_stage, error)
+            print(f"Cycle {cycle}: mechanical residual {error:.3e}", flush=True)
+            mechanical_failure = not error <= RESIDUAL_TOL
+            if mechanical_failure or inclusion:
                 break
-            elif numpy.sign(h_prime(right, a, b, r_star)) == numpy.sign(h_prime(m, a, b, r_star)):
-            ## NOTE THIS SIGN CONDITION SHOULD BE CHECKED FIRST since h' is decreasing
-            #elif H_PRIME < 0: # Similarly: used in Amstutz's bisection code
-                right = m
-            elif numpy.sign(h_prime(left, a, b, r_star)) == numpy.sign(h_prime(m, a, b, r_star)):
-            #elif H_PRIME > 0: # This is used in Amstutz's bisection code
-                left = m
-            else:
-                ## NOTE none of these if statements pass if h' takes complex values, which is true for a or b being < 0. So
-                ## take their positive part before passing them to this method.
-                raise Exception("bisection failed, with left = " + str(left) + ", m = " + str(m) + ", right = " + str(right) + ", h'(m) = " + str(H_PRIME) + ", h'(left) " + str(h_prime(left, a, b, r_star)) + ", h'(right) = " + str(h_prime(right, a, b, r_star)))
-            #print(j)
-        r = m
-    else: # elif method == "Newton":
-        #r_star = max(newton_EPS, 1 - (a*(mu_0**2)/k)) ## TODO could add newton_left_EPS and _right_EPS
-        r_star = max(0.0, 1 - (a*(mu_0**2)/k)) # To try to best mimic the FreeFEM code (where the max was taken when defining r, there called q): there was no regularisation of r* (there called q*) or the initial r
-        ## There WAS eps = 1e-8 in the first argument here in Amstutz's MATLAB code flowrule.m (though the point of that was to demonstrate bisection)
 
-        r = (r_star + 1)/2 ## The starting value used in traction.edp
+            update_start = perf_counter()
+            old_theta = theta.dat.data_ro.copy()
+            q_values, inc2_values = cell_values(Q(E)), cell_values(incompatibility**2)
+            update = minimize_theta(q_values, inc2_values)
+            local_ok = update.converged
+            missed = np.count_nonzero(~local_ok)
+            last_update = cycle, missed
+            allowed = local_ok | (fixed_cycles & (update.status == "iteration_limit"))
+            if not np.all(allowed):
+                material_seconds += perf_counter() - update_start
+                print_summary(cycle, error)
+                raise RuntimeError(f"Unresolved material update: {np.unique(update.status[~allowed])}")
+            theta.dat.data[:] = update.theta
+            pending_material = True
+            kkt = material_stationarity(q_values, inc2_values)
+            material_seconds += perf_counter() - update_start
+            if fixed_cycles:
+                record(cycle, "material", kkt=kkt, limited=missed)
+                continue
 
-        j = 0
-        while True:
-        #for j in range(newton_Nmax):
-            r_prev = r
-            r = r_prev - h_prime(r_prev, a, b, r_star)/h_prime_prime(r_prev, a, b, r_star)
-            ## Project onto [r*, 1] if go outside it:
-            #r = max(r_star, min(1 - newton_EPS, r))
-            r = max(max(r_star, newton_EPS), min(1 - newton_EPS, r)) ## To best mimic the FreeFEM code
-            j = j + 1
-            #if (abs(r - r_prev) < newton_iterate_tol) or (abs(h_prime(r, a, b, r_star)) < newton_residual_tol):
-            if j >= newton_Nmax:
-                break
-        
-    #print("r = " + str(r))
-    try:
-        ## Eq. (55)
-        theta_dof = max(0, sqrt(a*k/(1 - r)) - (k/mu_0))
-    except:
-        print("Updating theta by (55) failed, with r = " + str(r) + "and ak/(1 - r) = " + str(a*k/(1 - r)) + ", a = " + str(a) + ", k = " + str(k))
-        theta_dof = 1e10
+            # Reuse the storage, reassembling the entries with the new theta.
+            check_matrix = fd.assemble(model.a, tensor=check_matrix, mat_type="aij")
+            updated_residual = residual_check(check_matrix.petscmat, state, model.load)
+            objective = record(cycle, "material", updated_residual, kkt)
+            theta_change = np.max(abs(update.theta - old_theta)/np.maximum(update.theta, old_theta))
+            strain_change = relative(l2(E - previous_E), max(l2(E), l2(previous_E)))
+            inc_change = relative(l2(incompatibility - previous_inc),
+                                  max(l2(incompatibility), l2(previous_inc)))
+            energy_change = relative(abs(objective - previous_objective),
+                                     max(abs(objective), abs(previous_objective)))
+            previous_objective = objective
+            stable = (all(change <= FIELD_CHANGE_TOL
+                          for change in (theta_change, strain_change, inc_change))
+                      and energy_change <= 1e-7 and updated_residual <= RESIDUAL_TOL
+                      and kkt <= KKT_TOL)
+            consecutive = consecutive + 1 if stable else 0
+            if consecutive == 2:
+                error = solve_mechanics()
+                pending_material = False
+                export_stage = "final_mechanical"
+                q_values, inc2_values = cell_values(Q(E)), cell_values(incompatibility**2)
+                kkt = material_stationarity(q_values, inc2_values)
+                previous_objective = record(cycle, export_stage, error, kkt)
+                mechanical_failure = not error <= RESIDUAL_TOL
+                if mechanical_failure:
+                    break
+                # Bound the distance to the material minimizer for the re-solved strain.
+                final_minimum = minimize_theta(q_values, inc2_values)
+                current_theta = theta.dat.data_ro
+                theta_error = abs(final_minimum.theta - current_theta) + final_minimum.error_bound
+                converged = (kkt <= KKT_TOL
+                             and np.all(final_minimum.converged
+                                        & (theta_error <= FIELD_CHANGE_TOL*current_theta)))
+                if converged:
+                    break
+                consecutive = 0
 
-    ## theta appeared to be getting large in a few random cells, although that should happen for some of them
-    #if theta_dof > 100:
-    #    print("large theta_dof = " + str(theta_dof) + ", r = " + str(r) + ", r* = " + str(r_star) + ", h'(r) = " + str(h_prime(r, a, b, r_star)) + ", h'(r*) = " + str(h_prime(r_star, a, b, r_star)) + ", a = " + str(a) + ", b = " + str(b))
+    if pending_material:
+        # The paper figures show the last mechanical solve with the theta it used.
+        theta.dat.data[:] = old_theta
+    # A linear projection of a squared stress can undershoot zero. Display
+    # the cell average of the squared stress, evaluated with the saved material.
+    sigma2 = fd.Function(DG0, name="sigma_M_squared")
+    sigma2.dat.data[:] = fd.assemble(4*mu**2*Q(E)*cell_test*dx).dat.data_ro / cell_area
+    degree_one = fd.FunctionSpace(mesh, "DG", 1)
+    displacement, multiplier = state.subfunctions[3:]
+    displacement.rename("displacement")
+    multiplier.rename("auxiliary_multiplier")
+    fields = [displacement, multiplier,
+              fd.project(incompatibility, degree_one, name="incompatibility"),
+              sigma2,
+              fd.Function(DG0, name="mu").interpolate(mu)]
+    if inclusion:
+        inverse_d = fd.Function(DG0, name="inverse_d").interpolate(1/d)
+        inclusion_region = fd.Function(DG0, name="inclusion_region")
+        inclusion_region.dat.data[:] = mask
+        fields.extend((inverse_d, inclusion_region))
+    else:
+        fields.append(theta)
+    VTKFile(str(output/"fields.pvd")).write(*fields, time=float(cycle))
+    print(f"Saved all mechanical solves to solution.h5 and {export_stage} cycle {cycle} to fields.pvd")
+    if inclusion:
+        ux_max = np.max(abs(displacement.dat.data_ro[:, 0]))
+        scale = 0.1/ux_max if ux_max else 0.0
+    else:
+        scale = PAPER_DISPLAY_SCALE[args.problem]
+    print(f"ParaView Warp By Vector: displacement, paper display scale {scale:.5g}")
+    print_summary(cycle, error)
+    if mechanical_failure:
+        raise SystemExit(f"Mechanical residual {error:.3e} failed the {RESIDUAL_TOL:.0e} target. "
+                         "The exported fields are diagnostic.")
+    if inclusion:
+        print("Completed the fixed-material solve.")
+    elif fixed_cycles:
+        print(f"Completed {cycle} fixed cycles.")
+    elif converged:
+        print(f"Converged after {cycle} cycles.")
+    else:
+        raise SystemExit(f"Cycle cap reached after {cycle} cycles without convergence.")
 
-    return theta_dof
 
-outfile = VTKFile(incomp_strain_elt + "_" + problem + "/output" + str(clscale) + ".pvd")
-
-lu = {
-        "snes_type": "ksponly",
-        "snes_linesearch_type": "basic",
-        "snes_max_it": 100,
-        "snes_monitor": None,
-        "snes_converged_reason": None,
-        "ksp_type": "preonly",
-        "pc_type": "lu",
-        "pc_factor_mat_solver_type": "mumps",
-        "mat_mumps_icntl_14": "1000",
-        "mat_type": "aij",
-        "snes_stol": 0.0,
-}
-direct = {
-        "ksp_type": "preonly",
-        "pc_type": "lu",
-        #"snes_monitor": None, 
-}
-from_scratch = {
-        "ksp_type": "preonly", ## NOTE THIS FORCES IT TO DO A LINEAR SOLVE since the Ei-u-p system is linear. I think to be precise, this forces a direct solve when you have solve(bilinear == linear, ...), in which case it's a linear solve in any case.
-        "pc_type": "lu",
-        "ksp_monitor": None,
-        "snes_monitor": None, 
-        #"snes_max_it": 100, ## Some had been going beyond 10
-        #"snes_rtol": 1e-8, ## 1e-8 is default
-}
-
-## RHS forcing, and boundary terms
-f = Constant([0.0, 0.0])
-g_from_left = Constant([-1.0, 0.0])
-#g_from_left = Constant([-0.5, 0.0])
-g_from_right = Constant([1.0, 0.0])
-#g_from_right = Constant([0.5, 0.0])
-if problem == "inclusion":
-    g_from_bottom = Constant([0.0, -1.0])
-    g_from_top = Constant([0.0, 1.0])
-
-## Stabilisation parameters
-eps_u = Constant(1e-6)
-eps_p = Constant(1e-6)
-
-## Strain-displacement-pressure mixed space
-if incomp_strain_elt == "HCT":
-    IncompStrainComponentElement = FiniteElement("HCT", triangle, incomp_strain_deg)
-    ## Note here the first of the 3 spaces is itself 3 functions, corresponding to the 3 components of the symmetric strain in 2D
-    triplet_element = MixedElement([IncompStrainComponentElement, IncompStrainComponentElement, IncompStrainComponentElement, VectorElement("CG", msh.ufl_cell(), disp_deg), VectorElement("CG", msh.ufl_cell(), pressure_deg)])
-else: ## Regge elt
-    IncompStrainElement = FiniteElement("Regge", triangle, incomp_strain_deg)
-    triplet_element = MixedElement([IncompStrainElement, VectorElement("CG", msh.ufl_cell(), disp_deg), VectorElement("CG", msh.ufl_cell(), pressure_deg)])
-
-triplet_space = FunctionSpace(msh, triplet_element)
-Eiup = Function(triplet_space)
-## Compared with Section 9:
-## E_i there corresponds to Ei here, \hat{u} to v, \hat{E}_i to Fi, \hat{p} to q
-if incomp_strain_elt == "HCT":
-    (Fi1, Fi2, Fi3, v, q) = TestFunctions(triplet_space)
-    Fi = as_sym_matrix(Fi1, Fi2, Fi3)
-else: ## Regge
-    (Fi, v, q) = TestFunctions(triplet_space)
-
-## Want a FE space for which each DOF has an associated physical point (see below).
-## Brubeck confirmed on fd slack this IS true by default for DG.
-## I think best to stick with DG0 for now, since that was working in Amstutz's code.
-#if theta_deg == 0:
-#    # in Amstutz's code this was DG0.
-#    # I've found it has to be DG0 rather than e.g. CG2, then the linear solves fail not at all
-#    # (or perhaps on a later iteration).
-#    thetaspace = FunctionSpace(msh, "DG", theta_deg)
-#else:
-#    #thetaspace = FunctionSpace(msh, "CG", theta_deg)
-#    thetaspace = FunctionSpace(msh, "DG", theta_deg)
-thetaspace = FunctionSpace(msh, args.theta_space, args.theta_deg)
-
-## The starting value used in the FreeFEM code was 1e-3
-theta_init = Constant(1e-3)
-#theta_init = Constant(1e1)
-#theta_init = 1000*sin(pi*x)*sin(pi*y) # this is symmetric about the centre of the unit square [0, 1]^2
-
-theta_init = assemble(interpolate(theta_init, thetaspace))
-theta = Function(thetaspace) ## Note: theta has/needs no associated test functions.
-theta.assign(theta_init)
-
-## NOTE strictly this space, and projection onto it, is only needed in the HCT case, but that's ok
-#IncompStrainTensorSpace = TensorFunctionSpace(msh, "CG", incomp_strain_deg, shape = (2, 2)) ## This space should contain the sym-matrix-valued HCT space -> NOPE CG is not H2-conforming.
-IncompStrainTensorSpace = TensorFunctionSpace(msh, "DG", incomp_strain_deg, shape = (2, 2)) ## Changed this to DG so that projection onto it is lossless.
-#IncompStrainTensorSpace = TensorFunctionSpace(msh, "HCT", incomp_strain_deg, shape = (2, 2)) ## Could have used this space and removed as_sym_matrix - but this errors when try to outfile.write
-
-FullStrainTensorSpace = TensorFunctionSpace(msh, "DG", E_deg, shape = (2, 2)) ## DG so that projection onto it is lossless.
-
-## TODO could put this into the plotting method
-## Plot the initial conditions (but only theta has an initial condition)
-if incomp_strain_elt == "HCT":
-    (Ei1, Ei2, Ei3, u, p) = Eiup.subfunctions
-    Ei = as_sym_matrix(Ei1, Ei2, Ei3)
-else: ## Regge
-    (Ei, u, p) = Eiup.subfunctions
-
-## All of these except theta will be identically zero, but I have to plot them all since
-## they are to be saved in the same .vtu files
-save_plot(Ei, u, p, theta, 0.0)
-
-## TODO try the formulation without p, Eq. (44) -- but then have to discretise the space 
-## Y in Eq. (19)
-## TODO INSTEAD - try (42), but passing the nullspace of RM into the solver for both u and p.
-## Stopping criterion could instead be the Cauchy property (i.e. update between iterations becomes small).
-
-## Energy (and total work) plotting: want initial energy, then 0.5 later after Ei-u-p update, 
-## then after 1 overall iteration (having updated theta), etc.
-energies = [0.0 for j in range(1 + 2*n_iterates)]
-total_works = [0.0 for j in range(1 + 2*n_iterates)]
-energy_xticks = [j/2 for j in range(2*n_iterates)] + [n_iterates]
-## TODO could put this into a method which calculates and prints the energy and work; its output
-## can be saved to the arrays
-initial_energy = energy(Ei, u, theta)
-initial_work = W(Ei, u, theta)
-print(green + "Initial energy is " + str(initial_energy) + white)
-print(blue + "Initial total work is " + str(initial_work) + white)
-energies[0] = initial_energy
-total_works[0] = initial_work
-
-## This is here outside the loop, so then have the outputs of .subfunctions as new_Ei1, new_Ei2 etc.
-#(Ei1, Ei2, Ei3, u, p) = split(Eiup) 
-#Ei = as_sym_matrix(Ei1, Ei2, Ei3)
-## use of TrialFunction rather than Function is necessary for when doing solve(bilinear == linear, ...)
-#Eiup = TrialFunction(triplet_space)
-## I think the below is equivalent to split(TrialFunction(triplet_space))
-if incomp_strain_elt == "HCT":
-    (Ei1, Ei2, Ei3, u, p) = TrialFunctions(triplet_space)
-    Ei = as_sym_matrix(Ei1, Ei2, Ei3)
-else: ## Regge
-    (Ei, u, p) = TrialFunctions(triplet_space)
-
-coordinate_space = VectorFunctionSpace(msh, "DG", theta_deg)
-X = SpatialCoordinate(msh)
-dof_coordinates_function = Function(coordinate_space).interpolate(X)
-dof_coordinates = dof_coordinates_function.dat.data_ro
-
-#method = "bisection"
-#method = "Newton"
-method = args.method
-
-for increment in range(n_iterates):
-    print("\nIteration number " + str(increment + 1))
-    ## Update Ei, u, p. Amstutz: we can make a rough initial guess for theta but not for E, so 
-    ## it makes sense to minimise first wrt E.
-
-    ## TODO if make this linear solve a numerically nonlinear solve using solve(): interpolate 
-    ## new_Ei etc. into the trial functions here
-
-    ## Eq. (42)
-    #Form = (
-    bilin = (
-    ## NOTE inc need not commute with the application of D! So cannot take inc of D(Ei) here.
-        #airy_inc(D(Ei, theta), Fi)
-        #inner(D(inc(Ei), theta), inc(Fi))*dx
-    ## NOPE it takes a specific form in 2D; see p23
-        #inner((lam_D + 2*mu_D(theta))*inc(Ei), inc(Fi))*dx ## the coeff here is just 1/theta
-        discrete_airy_D_inc(Ei, Fi, theta)
-        + inner(A(Ei, theta), Fi)*dx
-        + inner(A(epsilon(u), theta), Fi)*dx
-        + inner(epsilon(p), Fi)*dx
-        + inner(A(Ei, theta), epsilon(v))*dx
-        + inner(A(epsilon(u), theta), epsilon(v))*dx
-        + inner(eps_u*u, v)*dx ## stabilisation
-        + inner(Ei, epsilon(q))*dx
-        - inner(eps_p*p, q)*dx ## stabilisation
-    )
-    rhs = ( ## These should have minus sign out front if do solve(F == 0, ...)
-        + inner(f, v)*dx
-        + inner(g_from_left, v)*ds(LEFT)
-        + inner(g_from_right, v)*ds(RIGHT)
-    )
-    if problem == "inclusion":
-        rhs += (
-            + inner(g_from_bottom, v)*ds(BOTTOM)
-            + inner(g_from_top, v)*ds(TOP)
-        )
-
-    print("Solving incomp_strain-disp-pressure problem:")
-    #solve(Form == 0, Eiup, solver_parameters = from_scratch)
-    #solve(Form == 0, Eiup, solver_parameters = direct)
-    #solve(bilin == rhs, Eiup, solver_parameters = from_scratch)
-    solve(bilin == rhs, Eiup, solver_parameters = direct)
-
-    ## The ones renamed 'new' are from the outputs of solve()
-    if incomp_strain_elt == "HCT":
-        (new_Ei1, new_Ei2, new_Ei3, new_u, new_p) = Eiup.subfunctions
-        new_Ei = as_sym_matrix(new_Ei1, new_Ei2, new_Ei3)
-    else: ## Regge
-        (new_Ei, new_u, new_p) = Eiup.subfunctions
-
-    ## Plot intermediate energy and total work
-    intermediate_energy = energy(new_Ei, new_u, theta)
-    intermediate_total_work = W(new_Ei, new_u, theta)
-    print(green + "New overall energy (after updating Ei-u-p) is " + str(intermediate_energy) + white)
-    print(blue + "New total work (after updating Ei-u-p) is " + str(intermediate_total_work) + white)
-    energies[1 + 2*increment] = intermediate_energy
-    total_works[1 + 2*increment] = intermediate_total_work
-
-    ## Plot all variables at this intermediate stage
-    save_plot(new_Ei, new_u, new_p, theta, time = increment + 0.5)
-    
-    ## Update theta
-    ## Need this quantity in the form of a Function. Lossless projection onto scalar DG
-    ## Note this is the dev squared and inc squared of the full strain E, not just the incomp strain Ei
-    E = fullstrain(new_Ei, new_u)
-    dev_E_squared = project(inner(dev(E), dev(E)), FunctionSpace(msh, "DG", 2*E_deg))
-    ## Similarly for |inc(E)|^2, but could do with only Ei here, since inc(epsilon(u)) == 0.
-    inc_E_squared = project(inner(inc(E), inc(E)), FunctionSpace(msh, "DG", 2*incE_deg))
-
-    ## NOTE since I'm changing the DOFs of the theta Function directly, there's no need for a new_theta (as was done for the other variables Ei, u, p).
-
-    print("Solving the theta problem by the " + method + " method at each of its DOFs.")
-    ## Loop over the global DOF indices. Note that since I use the values
-    ## of |dev(E)|^2 etc. "at" each DOF of theta, theta needs to be in a Lagrange space
-    ## (or more generally any in which each DOF has an associated physical point, rather
-    ## than being e.g. an integral over an edge, since I need somewhere to evaluate
-    ## |dev(E)|^2 etc.). One could do a theta space not satisfying this, but then would need
-    ## to do Newton for the entire function theta, not just at each DOF.
-    for j in range(len(dof_coordinates)):
-        pt = dof_coordinates[j]
-        #print("DOF number " + str(j) + " out of " + str(len(dof_coordinates)))
-        #print(pt)
-        ## Comparing Appendix I and Eq. (36) to infer what a, b are.
-        ## Taking the positive part of it just to be absolutely safe, since found it was slightly 
-        ## negative when taking square root of it while updating theta
-        ## Amstutz advised to not add an EPS to a.
-        a = max(0.0, dev_E_squared.at(tuple(pt))/gamma) # Note this incorporates 2*(1/2).
-        #print("a = " + str(a))
-        # Taking positive part of it, as above, to avoid sqrt of a negative number.
-        b = max(0.0, inc_E_squared.at(tuple(pt))/(2*gamma))
-        #print("b = " + str(b))
-
-        ## Careful here: a near 0 gives r* (and hence r) near 1
-
-        ## This step takes a while, so comment out BOTH steps below if want to see only 1 
-        ## linear solve without updating theta.
-        new_theta_dof = update_theta_dof(a, b, method)
-        theta.dat.data[j] = max(theta_min, new_theta_dof)
-        #print("new_theta_dof = " + str(new_theta_dof) + ", theta = " + str(theta.at(pt))) ## the latter should evaluate to theta_min, except when new_theta_dof is larger, then they should coincide.
-
-    new_energy = energy(new_Ei, new_u, theta)
-    new_total_work = W(new_Ei, new_u, theta)
-    ## Printing this out so I can read it, in lieu of having a massive try statement around the for loop 
-    ## in case of divergence of one of these overall iterations. Same for the total work.
-    print(green + "New overall energy (after updating theta) is " + str(new_energy) + white)
-    print(blue + "New total work (after updating theta) is " + str(new_total_work) + white)
-    energies[2 + 2*increment] = new_energy
-    total_works[2 + 2*increment] = new_total_work
-
-    ## For the inclusion example, have to do this rescaling after the plotting of the ICs, because
-    ## the ICs have zero displacement, which would cause division by zero here.
-    if problem == "inclusion":
-        ## TODO is it right that this should be an linfty norm just in space?
-        u_x = project(new_u[0], FunctionSpace(msh, "DG", disp_deg))
-        #linfty_norm = (u_x.dat.vec_ro).max()[1] ## errors
-        linfty_norm = max(u_x.vector().array())
-        #print(linfty_norm)
-        scale_displacement = 0.1/linfty_norm
-        scale_displacement = float(scale_displacement) ## This is so that scale_displacement*u can be projected before plotting
-
-    save_plot(new_Ei, new_u, new_p, theta, increment + 1) ## increment + 1 since it starts at 0
-
-def convert(seconds): ## from https://www.geeksforgeeks.org/python/python-program-to-convert-seconds-into-hours-minutes-and-seconds/
-    mn, s = divmod(seconds, 60)
-    hr, mn = divmod(mn, 60)
-    return "%d:%02d:%02d" % (hr, mn, s)
-print("Elapsed time: " + str(convert(time.time() - start_time)))
-
-## Plot the overall energy eq. (36), which should monotonically decrease with increments.
-## The total work should be close to the energy (compare energy (36), with total work at 
-## top of p18)
-plt.figure()
-#plt.plot(range(n_iterates), energies, marker = "o")
-plt.plot(energy_xticks, energies, marker = "o", label = "energy (eq. (36))")
-
-## Confusing to have this extra printout and graph, and quite similar to the total energy 
-## anyway, so commenting out for now (as for the printouts above)
-plt.plot(energy_xticks, total_works, marker = "*", label = "total work (top of p18)")
-
-plt.xlabel("increment")
-#plt.ylabel("Overall energy (eq. (36))")
-## Force x-axis labels to be integers
-axes = plt.gca()
-axes.set_xticks(energy_xticks)
-
-## To avoid xticks overlapping, although in practice you can stop that by expanding the window (this doesn't help the saved PDF, though)
-plt.tight_layout() 
-plt.tick_params(axis = "x", labelsize = 8)
-plt.xticks(rotation = 45, ha = "right") ## Rotate x-axis labels by 45 degrees
-
-plt.legend()
-plt.savefig(incomp_strain_elt + "_" + problem + "/energy.pdf")
-plt.show()
-
+if __name__ == "__main__":
+    main()

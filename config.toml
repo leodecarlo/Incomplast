@@ -1,0 +1,83 @@
+[run]
+problem = "traction"
+mode = "barycentre"  # Presets are "barycentre", "paper" and "converged".
+# For traction and necking, uncomment any setting below to override the preset.
+# sampling = "cell-average"  # "barycentre" or "cell-average"
+# material_iterations = 30  # Maximum per triangle per update (up to 10 for "paper").
+# stopping = "fixed"  # "fixed" or "converged"
+# cycles = 20  # Fixed count or maximum when checking convergence.
+# cells = 948  # Selects an exact input count from the selected problem's mesh catalog.
+# mesh = "meshes/traction-237.msh"  # Selects a custom mesh, relative to this file.
+# output_dir = "runs/custom"
+mesh_only = false
+# Default local iteration limits for the three presets.
+barycentre_material_iterations = 30
+paper_material_iterations = 10
+converged_material_iterations = 200
+eps_u = 1e-6
+eps_p = 1e-6
+
+[traction]
+cells = 4644
+paper_cycles = 20  # Default for fixed stopping.
+converged_cycles = 500
+kappa = 83.0
+mu0 = 38.46
+k = 1e4
+theta_min = 0.001
+theta_initial = 0.001
+yield_squared = 1.0
+left = [-1.0, 0.0]
+right = [1.0, 0.0]
+top = [0.0, 0.0]
+bottom = [0.0, 0.0]
+
+[traction.meshes]
+237 = "meshes/traction-237.msh"
+948 = "meshes/traction-948.msh"
+4644 = "meshes/traction-4644.msh"
+
+[necking]
+cells = 6486
+paper_cycles = 50  # Default for fixed stopping.
+converged_cycles = 500
+kappa = 83.0
+mu0 = 38.46
+k = 1e4
+theta_min = 0.001
+theta_initial = 0.001
+yield_squared = 0.9
+left = [-1.0, 0.0]
+right = [1.0, 0.0]
+top = [0.0, 0.0]
+bottom = [0.0, 0.0]
+
+[necking.meshes]
+6486 = "meshes/necking-6486.msh"
+
+[inclusion]
+cells = 16546
+paper_cycles = 1
+converged_cycles = 1
+kappa = 83.0
+mu_inside = 6.0
+mu_outside = 60.0
+d_inside = 0.0005
+d_outside = 1.0
+left = [0.0, -1.0]
+right = [0.0, 1.0]
+top = [1.0, 0.0]
+bottom = [-1.0, 0.0]
+
+[inclusion.meshes]
+16546 = "meshes/inclusion-16546.msh"
+
+[refinement]
+hole_levels = 0
+band_levels = 0
+rim_radius = 0.110
+band_extent = 0.165
+band_offset = 0.100
+band_slope = 0.82
+band_half_width = 0.045
+# max_cells = 5000  # Reject a refinement that exceeds this triangle count.

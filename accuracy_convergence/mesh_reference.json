@@ -1,0 +1,86 @@
+{
+  "traction-781.msh": {
+    "mesh_sha256": "ccde623c099b016ee974f1d68aaf6875815458d7e0d949621e5ab3fffbb06d1a",
+    "parent_triangles": 781,
+    "area": 0.9689733713169425,
+    "boundary_lengths": {
+      "1": 1.0,
+      "2": 1.0,
+      "3": 1.0,
+      "4": 1.0,
+      "5": 0.6263665858427344
+    }
+  },
+  "traction-3124.msh": {
+    "mesh_sha256": "5e3e9171b092759c2f67f9fdfc4d6bb0cd6d2d341f41c57dbf8abc5f557933ef",
+    "parent_triangles": 3124,
+    "area": 0.9689733713169425,
+    "boundary_lengths": {
+      "1": 1.0,
+      "2": 1.0,
+      "3": 1.0,
+      "4": 1.0,
+      "5": 0.6263665858427343
+    }
+  },
+  "traction-12496.msh": {
+    "mesh_sha256": "54db3d87ca9ad13c0e601b37bee0f355fba674d7c250d550f7a134d8f2f319b2",
+    "parent_triangles": 12496,
+    "area": 0.9689733713169415,
+    "boundary_lengths": {
+      "1": 1.0,
+      "2": 1.0,
+      "3": 1.0,
+      "4": 1.0,
+      "5": 0.6263665858427342
+    }
+  },
+  "traction-49984.msh": {
+    "mesh_sha256": "7a93af0b79e924bd6d2a69514741dea47c2732d79d46eaef2b21a3042a3fa24f",
+    "parent_triangles": 49984,
+    "area": 0.9689733713169404,
+    "boundary_lengths": {
+      "1": 1.0,
+      "2": 0.9999999999999997,
+      "3": 1.0,
+      "4": 1.0,
+      "5": 0.626366585842734
+    }
+  },
+  "traction-199936.msh": {
+    "mesh_sha256": "56276f0a9ff973efb7903ef2777397ec5267cc2811a39db3fdee5e186fe832d1",
+    "parent_triangles": 199936,
+    "area": 0.9689733713169002,
+    "boundary_lengths": {
+      "1": 1.0,
+      "2": 1.0000000000000002,
+      "3": 1.0,
+      "4": 1.0,
+      "5": 0.6263665858427359
+    }
+  },
+  "traction-215000.msh": {
+    "mesh_sha256": "fbca2ec3ea9b1374026dfa7c82a0f9edcd9108945e731e3b8f962d1ea9c3c975",
+    "parent_triangles": 215000,
+    "area": 0.9689733713168962,
+    "boundary_lengths": {
+      "1": 1.0,
+      "2": 1.0,
+      "3": 1.0000000000000002,
+      "4": 1.0,
+      "5": 0.6263665858427385
+    }
+  },
+  "traction-230000.msh": {
+    "mesh_sha256": "4896f8e41caf7e3befff998d1d064b49eb7490accc38ff4c6fc26f4f55e16a4c",
+    "parent_triangles": 230000,
+    "area": 0.9689733713168953,
+    "boundary_lengths": {
+      "1": 1.0,
+      "2": 1.0000000000000004,
+      "3": 1.0,
+      "4": 1.0,
+      "5": 0.6263665858427323
+    }
+  }
+}
