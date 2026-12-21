@@ -6,6 +6,7 @@ This repository contains a Firedrake implementation of the numerical experiments
 > [***A second-order model of small-strain incompatible elasticity***](https://doi.org/10.1177/10812865231193427), *Mathematics and Mechanics of Solids*, 29(3), 503–530 (2024).
 
 Plus extra numerical studies on accuracy, convergence and the respect of the orthogonality of the Beltrami decomposition.
+
 The model describes small-strain continua in which the strain field may be incompatible. It takes strain as the primary geometric quantity. The motivation comes from materials with microscopic defects, such as dislocations, that can give rise to incompatibility at the macroscopic scale.
 
 Incomplast implements the same three examples as the [original FreeFEM code](https://github.com/samuel-amstutz/incompatibility). We wrote the traction, necking and inclusion problems  in Firedrake.
