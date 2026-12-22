@@ -1,8 +1,4 @@
-"""Independent DG0 material minimization; no Firedrake dependency.
 
-Inputs Q and inc2 are nonnegative coefficients supplied by either the sampled
-or integrated discretization. This module does not choose that discretization.
-"""
 
 from dataclasses import dataclass
 import numbers
