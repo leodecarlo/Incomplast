@@ -9,15 +9,15 @@ To assess accuracy and convergence, we carried out two tests.
 
 We choose the exact fields first, then calculate the loads that make them a solution.
 
-On the unit square $\Omega=[0,1]^2$ we choose $u_*=p_*=0$ and
+On the unit square $\Omega=[0,1]^2$ we choose $u_{\ast}=p_{\ast}=0$ and
 
 ```math
-E_{i,*}=\begin{pmatrix}y^2&xy/2\\ xy/2&x^2+x^4\end{pmatrix}.
+E_{i,\ast}=\begin{pmatrix}y^2&xy/2\\ xy/2&x^2+x^4\end{pmatrix}.
 ```
 
-Since $E=\nabla^S u+E_i$ and $\nabla^S u_*=0$, the exact total strain is $E_*=E_{i,*}$ and $\mathrm{inc}\thinspace E_*=3+12x^2$.
+Since $E=\nabla^S u+E_i$ and $\nabla^S u_{\ast}=0$, the exact total strain is $E_{\ast}=E_{i,\ast}$ and $\mathrm{inc}\thinspace E_{\ast}=3+12x^2$.
 
-The choice $u_*=0$ gives the exact displacement that the solver should recover throughout the square. The numerical solve uses the manufactured loads below, including the boundary traction.
+The choice $u_{\ast}=0$ gives the exact displacement that the solver should recover throughout the square. The numerical solve uses the manufactured loads below, including the boundary traction.
 
 ### Weak form and manufactured loads
 
@@ -25,12 +25,12 @@ We set $\kappa_A=2$, $\mu_A=3$ and $\epsilon_u=\epsilon_p=10^{-6}$. These values
 
 In plane strain, $d=\lambda_D+2\mu_D$ multiplies $\mathrm{inc}\thinspace E_i\thinspace \mathrm{inc}\thinspace \hat E_i$. We choose $d=1+x+x^2$ to test a spatially varying positive coefficient.
 
-To obtain the loads, we evaluate the left-hand side of (42) at $u_*=p_*=0$ and $E_{i,*}=E_*$. Following the integration by parts in [Section 9, pp. 521–522](https://journals.sagepub.com/doi/pdf/10.1177/10812865231193427), the displacement term gives the body force $f=-6\mathrm{div}\thinspace E_*=(-3x,-3y)$ and the traction $g=6E_*N$, where $N$ is the outward unit normal. The terms involving $\hat E_i$ and $\hat p$ generally remain nonzero, so we prescribe them as two extra sources.
+To obtain the loads, we evaluate the left-hand side of (42) at $u_{\ast}=p_{\ast}=0$ and $E_{i,\ast}=E_{\ast}$. Following the integration by parts in [Section 9, pp. 521–522](https://journals.sagepub.com/doi/pdf/10.1177/10812865231193427), the displacement term gives the body force $f=-6\mathrm{div}\thinspace E_{\ast}=(-3x,-3y)$ and the traction $g=6E_{\ast}N$, where $N$ is the outward unit normal. The terms involving $\hat E_i$ and $\hat p$ generally remain nonzero, so we prescribe them as two extra sources.
 
 **Equation (42) for the manufactured square.** Find $u,E_i,p$ such that, for every admissible test $(\hat u,\hat E_i,\hat p)$,
 
 ```math
-\int_\Omega \bigl[6E\cdot(\nabla^S\hat u+\hat E_i)+d\,\mathrm{inc}\, E_i\,\mathrm{inc}\, \hat E_i+\epsilon_u\,u\cdot\hat u+\nabla^S p\cdot\hat E_i+E_i\cdot\nabla^S\hat p-\epsilon_p\,p\cdot\hat p\bigr]\,dx=\int_\Omega \bigl[f\cdot\hat u+6E_*\cdot\hat E_i+d\,\mathrm{inc}\, E_*\,\mathrm{inc}\, \hat E_i+E_*\cdot\nabla^S\hat p\bigr]\,dx+\int_{\partial\Omega}g\cdot\hat u\,dS.
+\begin{aligned}&\int_\Omega \bigl[6E\cdot(\nabla^S\hat u+\hat E_i)+d\,\mathrm{inc}\, E_i\,\mathrm{inc}\, \hat E_i+\epsilon_u\,u\cdot\hat u+\nabla^S p\cdot\hat E_i+E_i\cdot\nabla^S\hat p-\epsilon_p\,p\cdot\hat p\bigr]\,dx \\ &=\int_\Omega \bigl[f\cdot\hat u+6E_{\ast}\cdot\hat E_i+d\,\mathrm{inc}\, E_{\ast}\,\mathrm{inc}\, \hat E_i+E_{\ast}\cdot\nabla^S\hat p\bigr]\,dx+\int_{\partial\Omega}g\cdot\hat u\,dS.\end{aligned}
 ```
 
 The extra multiplier load makes the right-hand side of the paper's orthogonality equation (43) nonzero. The aim here is to measure the errors in strain and incompatibility for a known solution with nontrivial incompatibility.
@@ -45,7 +45,7 @@ python accuracy_convergence/accuracy_square.py --output-dir runs/accuracy_conver
 
 [accuracy_square.py](accuracy_square.py#L98) defines the exact fields, gets the loads from [manufactured.py](manufactured.py#L15), then calls the shared solver in [hct.py](../hct.py#L116).  The five input meshes are in [meshes/accuracy_reproduction/a](../meshes/accuracy_reproduction/a/). The run writes the errors against the exact fields to `square.csv` and the checks for each mesh to `results.json`.
 
-The table gives absolute $L^2(\Omega)$ errors against the manufactured solution. We measure $\lVert E_h-E_*\rVert_{L^2(\Omega)}$ for the computed total strain and $\lVert \mathrm{inc}\thinspace E_{i,h}-\mathrm{inc}\thinspace E_*\rVert_{L^2(\Omega)}$ for the computed incompatibility.
+The table gives absolute $L^2(\Omega)$ errors against the manufactured solution. We measure $\lVert E_h-E_{\ast}\rVert_{L^2(\Omega)}$ for the computed total strain and $\lVert \mathrm{inc}\thinspace E_{i,h}-\mathrm{inc}\thinspace E_{\ast}\rVert_{L^2(\Omega)}$ for the computed incompatibility.
 
 | Triangles | Spacing $h=1/N$ | Total strain $L^2$ error | Incompatibility $L^2$ error |
 |---:|---:|---:|---:|
