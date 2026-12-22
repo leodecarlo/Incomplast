@@ -11,11 +11,11 @@ We choose the exact fields first, then calculate the loads that make them a solu
 
 On the unit square $\Omega=[0,1]^2$ we choose $u_*=p_*=0$ and
 
-$$
+```math
 E_{i,*}=\begin{pmatrix}y^2&xy/2\\ xy/2&x^2+x^4\end{pmatrix}.
-$$
+```
 
-Since $E=\nabla^S u+E_i$ and $\nabla^S u_*=0$, the exact total strain is $E_*=E_{i,*}$ and $\operatorname{inc}E_*=3+12x^2$.
+Since $E=\nabla^S u+E_i$ and $\nabla^S u_*=0$, the exact total strain is $E_*=E_{i,*}$ and $\mathrm{inc}\thinspace E_*=3+12x^2$.
 
 The choice $u_*=0$ gives the exact displacement that the solver should recover throughout the square. The numerical solve uses the manufactured loads below, including the boundary traction.
 
@@ -23,15 +23,15 @@ The choice $u_*=0$ gives the exact displacement that the solver should recover t
 
 We set $\kappa_A=2$, $\mu_A=3$ and $\epsilon_u=\epsilon_p=10^{-6}$. These values give $\lambda_A=\kappa_A-\tfrac{2}{3}\mu_A=2-2=0$, so the stress simplifies to $\mathbb{A} E=2\mu_A E=6E$.
 
-In plane strain, $d=\lambda_D+2\mu_D$ multiplies $\operatorname{inc}E_i\,\operatorname{inc}\hat E_i$. We choose $d=1+x+x^2$ to test a spatially varying positive coefficient.
+In plane strain, $d=\lambda_D+2\mu_D$ multiplies $\mathrm{inc}\thinspace E_i\thinspace \mathrm{inc}\thinspace \hat E_i$. We choose $d=1+x+x^2$ to test a spatially varying positive coefficient.
 
-To obtain the loads, we evaluate the left-hand side of (42) at $u_*=p_*=0$ and $E_{i,*}=E_*$. Following the integration by parts in [Section 9, pp. 521–522](https://journals.sagepub.com/doi/pdf/10.1177/10812865231193427), the displacement term gives the body force $f=-6\operatorname{div}E_*=(-3x,-3y)$ and the traction $g=6E_*N$, where $N$ is the outward unit normal. The terms involving $\hat E_i$ and $\hat p$ generally remain nonzero, so we prescribe them as two extra sources.
+To obtain the loads, we evaluate the left-hand side of (42) at $u_*=p_*=0$ and $E_{i,*}=E_*$. Following the integration by parts in [Section 9, pp. 521–522](https://journals.sagepub.com/doi/pdf/10.1177/10812865231193427), the displacement term gives the body force $f=-6\mathrm{div}\thinspace E_*=(-3x,-3y)$ and the traction $g=6E_*N$, where $N$ is the outward unit normal. The terms involving $\hat E_i$ and $\hat p$ generally remain nonzero, so we prescribe them as two extra sources.
 
 **Equation (42) for the manufactured square.** Find $u,E_i,p$ such that, for every admissible test $(\hat u,\hat E_i,\hat p)$,
 
-$$
-\int_\Omega \bigl[6E\cdot(\nabla^S\hat u+\hat E_i)+d\,\operatorname{inc}E_i\,\operatorname{inc}\hat E_i+\epsilon_u\,u\cdot\hat u+\nabla^S p\cdot\hat E_i+E_i\cdot\nabla^S\hat p-\epsilon_p\,p\cdot\hat p\bigr]\,dx=\int_\Omega \bigl[f\cdot\hat u+6E_*\cdot\hat E_i+d\,\operatorname{inc}E_*\,\operatorname{inc}\hat E_i+E_*\cdot\nabla^S\hat p\bigr]\,dx+\int_{\partial\Omega}g\cdot\hat u\,dS.
-$$
+```math
+\int_\Omega \bigl[6E\cdot(\nabla^S\hat u+\hat E_i)+d\,\mathrm{inc}\, E_i\,\mathrm{inc}\, \hat E_i+\epsilon_u\,u\cdot\hat u+\nabla^S p\cdot\hat E_i+E_i\cdot\nabla^S\hat p-\epsilon_p\,p\cdot\hat p\bigr]\,dx=\int_\Omega \bigl[f\cdot\hat u+6E_*\cdot\hat E_i+d\,\mathrm{inc}\, E_*\,\mathrm{inc}\, \hat E_i+E_*\cdot\nabla^S\hat p\bigr]\,dx+\int_{\partial\Omega}g\cdot\hat u\,dS.
+```
 
 The extra multiplier load makes the right-hand side of the paper's orthogonality equation (43) nonzero. The aim here is to measure the errors in strain and incompatibility for a known solution with nontrivial incompatibility.
 
@@ -45,7 +45,7 @@ python accuracy_convergence/accuracy_square.py --output-dir runs/accuracy_conver
 
 [accuracy_square.py](accuracy_square.py#L98) defines the exact fields, gets the loads from [manufactured.py](manufactured.py#L15), then calls the shared solver in [hct.py](../hct.py#L116).  The five input meshes are in [meshes/accuracy_reproduction/a](../meshes/accuracy_reproduction/a/). The run writes the errors against the exact fields to `square.csv` and the checks for each mesh to `results.json`.
 
-The table gives absolute $L^2(\Omega)$ errors against the manufactured solution. We measure $\|E_h-E_*\|_{L^2(\Omega)}$ for the computed total strain and $\|\operatorname{inc}E_{i,h}-\operatorname{inc}E_*\|_{L^2(\Omega)}$ for the computed incompatibility.
+The table gives absolute $L^2(\Omega)$ errors against the manufactured solution. We measure $\lVert E_h-E_*\rVert_{L^2(\Omega)}$ for the computed total strain and $\lVert \mathrm{inc}\thinspace E_{i,h}-\mathrm{inc}\thinspace E_*\rVert_{L^2(\Omega)}$ for the computed incompatibility.
 
 | Triangles | Spacing $h=1/N$ | Total strain $L^2$ error | Incompatibility $L^2$ error |
 |---:|---:|---:|---:|
@@ -63,12 +63,12 @@ For each of the constant values $\theta=0.001,1,10,100$, we keep the material fi
 
 We take the difference $F=E_{\mathrm{coarse}}-E_{\mathrm{fine}}$ at the same points on the plate. We measure the strain difference in the $H^{\rm inc}$ norm
 
-$$
+```math
 \|F\|_{H^{\rm inc},\alpha}
-=\sqrt{\|F\|_{L^2}^2+\alpha^4\|\operatorname{inc}F\|_{L^2}^2}.
-$$
+=\sqrt{\|F\|_{L^2}^2+\alpha^4\|\mathrm{inc}\, F\|_{L^2}^2}.
+```
 
-For the incompatibility alone we use $\|\operatorname{inc}F\|_{L^2}$. The operator $\operatorname{inc}$ takes two spatial derivatives, so multiplying by $\alpha^2$ puts the incompatibility term in strain units when $\alpha$ is a length.
+For the incompatibility alone we use $\lVert \mathrm{inc}\thinspace F\rVert_{L^2}$. The operator $\mathrm{inc}$ takes two spatial derivatives, so multiplying by $\alpha^2$ puts the incompatibility term in strain units when $\alpha$ is a length.
 
 - **$\alpha=1$** uses the width of the plate as the length scale. The squared incompatibility term has weight $1$.
 - **$\alpha=0.1$** uses the radius of the hole as the length scale.
@@ -77,14 +77,14 @@ The table covers the last three refinements. The first is global and the other t
 
 The entries are **relative differences**, expressed as percentages. For each mesh pair we divide by the corresponding norm on the finer mesh.
 
-$$
+```math
 \frac{\|F\|_{H^{\rm inc},\alpha}}{\|E_{\mathrm{fine}}\|_{H^{\rm inc},\alpha}}
 \quad\text{for total strain},\qquad
-\frac{\|\operatorname{inc}F\|_{L^2}}{\|\operatorname{inc}E_{\mathrm{fine}}\|_{L^2}}
+\frac{\|\mathrm{inc}\, F\|_{L^2}}{\|\mathrm{inc}\, E_{\mathrm{fine}}\|_{L^2}}
 \quad\text{for incompatibility}.
-$$
+```
 
-| Fixed $\theta$ | $H^{\rm inc}$ ($\alpha=1$)<br>49,984 → 199,936 | $H^{\rm inc}$ ($\alpha=1$)<br>199,936 → 215,000 | $H^{\rm inc}$ ($\alpha=1$)<br>215,000 → 230,000 | $H^{\rm inc}$ ($\alpha=0.1$)<br>49,984 → 199,936 | $H^{\rm inc}$ ($\alpha=0.1$)<br>199,936 → 215,000 | $H^{\rm inc}$ ($\alpha=0.1$)<br>215,000 → 230,000 | $\operatorname{inc}E$ in $L^2$<br>49,984 → 199,936 | $\operatorname{inc}E$ in $L^2$<br>199,936 → 215,000 | $\operatorname{inc}E$ in $L^2$<br>215,000 → 230,000 |
+| Fixed $\theta$ | $H^{\rm inc}$ ($\alpha=1$)<br>49,984 → 199,936 | $H^{\rm inc}$ ($\alpha=1$)<br>199,936 → 215,000 | $H^{\rm inc}$ ($\alpha=1$)<br>215,000 → 230,000 | $H^{\rm inc}$ ($\alpha=0.1$)<br>49,984 → 199,936 | $H^{\rm inc}$ ($\alpha=0.1$)<br>199,936 → 215,000 | $H^{\rm inc}$ ($\alpha=0.1$)<br>215,000 → 230,000 | $\mathrm{inc}\thinspace E$ in $L^2$<br>49,984 → 199,936 | $\mathrm{inc}\thinspace E$ in $L^2$<br>199,936 → 215,000 | $\mathrm{inc}\thinspace E$ in $L^2$<br>215,000 → 230,000 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0.001 | 0.192% | 0.105% | 0.0567% | 0.192% | 0.105% | 0.0564% | 79.19% | 62.93% | 44.92% |
 | 1 | 0.195% | 0.107% | 0.0572% | 0.192% | 0.105% | 0.0564% | 25.98% | 15.09% | 7.49% |

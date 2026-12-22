@@ -15,29 +15,29 @@ Incomplast implements the same three examples as the [original FreeFEM code](htt
 
 The incompatibility operator measures the linearized curvature associated with the strain $E$. In three dimensions it takes the form
 
-$$
-\operatorname{inc} E = \operatorname{Curl}\,\operatorname{Curl}^{\mathsf T} E.
-$$
+```math
+\mathrm{inc}\, E = \mathrm{Curl}\,\mathrm{Curl}^{\mathsf T}\, E.
+```
 
 In the two-dimensional problems considered here, the incompatibility is a scalar field,
 
-$$
-\operatorname{inc} E = \partial_{xx} E_{yy} + \partial_{yy} E_{xx} - 2\,\partial_{xy} E_{xy}.
-$$
+```math
+\mathrm{inc}\, E = \partial_{xx} E_{yy} + \partial_{yy} E_{xx} - 2\,\partial_{xy} E_{xy}.
+```
 
 We decompose the total strain into a compatible part $E_c$ and an incompatible part $E_i$,
 
-$$
-E = E_c + E_i, \qquad E_c = \varepsilon(u) = \operatorname{sym}\nabla u,
-$$
+```math
+E = E_c + E_i, \qquad E_c = \varepsilon(u) = \mathrm{sym}\, \nabla u,
+```
 
-where $u$ is the displacement. Since $\operatorname{inc}\varepsilon(u)=0$, all the incompatibility of $E$ comes from $E_i$.
+where $u$ is the displacement. Since $\mathrm{inc}\thinspace \varepsilon(u)=0$, all the incompatibility of $E$ comes from $E_i$.
 
 The energy contains a classical elastic contribution and a second-order contribution due to incompatibility. In the notation of the paper, these terms are proportional to
 
-$$
-A E \cdot E + D\,\operatorname{inc} E \cdot \operatorname{inc} E,
-$$
+```math
+A E \cdot E + D\,\mathrm{inc}\, E \cdot \mathrm{inc}\, E,
+```
 
 where $A$ is the elasticity tensor and $D$ weights the incompatibility.
 
@@ -45,7 +45,7 @@ For traction and necking, the solver alternates between solving for the mechanic
 
 ### Displacement fundamental modelling of Incompatibility vs Strain fundamental modelling of Incompatibility
 
-In conventional small-strain plasticity, we start from the displacement $u$. The total strain $E=\operatorname{sym}\nabla u$ is compatible. The material law splits it into elastic and plastic strains, $E=E_e+E_p$. The two parts are generally nonorthogonal. The plastic strain $E_p$ is an internal variable. If it starts at zero, it remains zero until the material reaches its yield threshold and undergoes plastic loading.
+In conventional small-strain plasticity, we start from the displacement $u$. The total strain $E=\mathrm{sym}\thinspace \nabla u$ is compatible. The material law splits it into elastic and plastic strains, $E=E_e+E_p$. The two parts are generally nonorthogonal. The plastic strain $E_p$ is an internal variable. If it starts at zero, it remains zero until the material reaches its yield threshold and undergoes plastic loading.
 
 In the model of Amstutz and Van Goethem, we start from the strain $E$. Its decomposition $E=E_c+E_i$ follows from geometry. The two parts are orthogonal in $L^2(\Omega)$, a condition the [stabilized formulation](notes/STRAIN_ORTHOGONALITY.md) enforces approximately. The solver computes $u$ and $E_i$ together.
 
@@ -255,7 +255,7 @@ During the material update, we hold the mechanical fields fixed. The material fu
 
 ### Mechanical residual
 
-After solving $Ax=b$, we check that $\|Ax-b\|_2/\|b\|_2 \leq 10^{-8}$. When $Ax$ and $b$ are nearly equal, rounding can change which side of the tolerance the residual falls on. For example, on the 230,000-triangle mesh with $\theta=0.001$, we measured $1.26\times10^{-8}$ in double precision and $6.03\times10^{-9}$ in quadruple precision for **the same solution**.
+After solving $Ax=b$, we check that $\lVert Ax-b\rVert_2/\lVert b\rVert_2 \leq 10^{-8}$. When $Ax$ and $b$ are nearly equal, rounding can change which side of the tolerance the residual falls on. For example, on the 230,000-triangle mesh with $\theta=0.001$, we measured $1.26\times10^{-8}$ in double precision and $6.03\times10^{-9}$ in quadruple precision for **the same solution**.
 
 For traction, necking, inclusion and the square test, we first compute the residual in double precision. If it lies between $5\times10^{-9}$ and $2\times10^{-8}$, inclusive, we recompute it in quadruple precision. The terminal shows both values. The solver uses the second value plus its rounding error bound for the check. This calculation leaves $x$ unchanged. A separate correction step can improve $x$ using the existing factorization.
 
@@ -284,7 +284,7 @@ Every new solve writes `solution.h5` in the run directory. It stores the mesh on
 
 ### Scale-1 visualizations
 
-Each figure shows the material field and signed incompatibility $\operatorname{inc}E$ on the computed deformation $X+u(X)$ at scale $s=1$. The fixed-material inclusion shows $1/d$ because $d$ is prescribed directly. [Visualization folder](visualization/)
+Each figure shows the material field and signed incompatibility $\mathrm{inc}\thinspace E$ on the computed deformation $X+u(X)$ at scale $s=1$. The fixed-material inclusion shows $1/d$ because $d$ is prescribed directly. [Visualization folder](visualization/)
 
 The traction and necking figures use `--mode paper` and show the saved $\theta$ on a linear color scale, as in Figures 1 and 2 of the original paper. Their incompatibility panels use the Firedrake value sampled at the center of each triangle, as in the earlier ParaView views. Red marks positive incompatibility and blue marks negative incompatibility.
 
@@ -301,7 +301,7 @@ The orthogonality check and its reproduction steps are documented in [Strain ort
 Both tests use the shared solver and the included meshes. The study guide gives the commands and results. [Accuracy and convergence study](accuracy_convergence/ACCURACY_CONVERGENCE.md)
 
 - **a) Unit square.** Measure the absolute $L^2$ errors in strain and incompatibility against a manufactured polynomial strain with a quartic component and exact incompatibility $3+12x^2$.
-- **b) Fixed material.** Compare four constant values of $\theta$ on successive meshes. Measure the difference in total strain in the $H^{\rm inc}$ norm with $\alpha=1$ and $\alpha=0.1$, and the difference in $\operatorname{inc}E$ in the $L^2$ norm. Each relative difference uses the finer mesh as reference.
+- **b) Fixed material.** Compare four constant values of $\theta$ on successive meshes. Measure the difference in total strain in the $H^{\rm inc}$ norm with $\alpha=1$ and $\alpha=0.1$, and the difference in $\mathrm{inc}\thinspace E$ in the $L^2$ norm. Each relative difference uses the finer mesh as reference.
 
 For reproduction from zero, start with test a) from the repository root with Firedrake active.
 
