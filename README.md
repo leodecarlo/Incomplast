@@ -327,7 +327,7 @@ We thank **Pengkun Xu** for sharing code from which we adapted NumPy optimizatio
 
 We acknowledge the support of CEMS.UL, the Center for Mathematical Studies at Ciências, ULisboa, funded by Fundação para a Ciência e a Tecnologia (FCT) under grants [UID/04561/2025](https://doi.org/10.54499/UID/04561/2025) and [UID/PRR/04561/2025](https://doi.org/10.54499/UID/PRR/04561/2025). Leonardo De Carlo acknowledges FCT support through his CEEC Individual contract **2024.11679.CEECIND**.
 
-We thank Anthropic for supporting CEMS.UL by providing access to Claude Team for Scientists.
+We thank Anthropic for supporting CEMS.UL by providing access to [Claude Team for Scientists](https://claude.com/programs/team-plan-for-scientists).
 
 We thank Google for supporting this project through its [Antigravity for Science programme](https://antigravity.google/use-cases/science/).
 
