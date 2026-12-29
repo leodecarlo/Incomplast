@@ -330,3 +330,5 @@ We thank Google for supporting this project through its [Antigravity for Science
 We acknowledge the support of CEMS.UL, the Center for Mathematical Studies at Ciências, ULisboa, funded by Fundação para a Ciência e a Tecnologia (FCT) under grants [UID/04561/2025](https://doi.org/10.54499/UID/04561/2025) and [UID/PRR/04561/2025](https://doi.org/10.54499/UID/PRR/04561/2025). Leonardo De Carlo acknowledges FCT support through his CEEC Individual contract **2024.11679.CEECIND**.
 
 The [previous version](https://github.com/leodecarlo/Incomplast/tree/previous-version) is available on its own branch.
+
+Leonardo De Carlo administers the computing resources at CEMS.UL. He secured CEMS.UL's access to Claude Team for Scientists and administers its Claude Team workspace.
